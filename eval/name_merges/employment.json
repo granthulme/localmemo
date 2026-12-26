@@ -1,0 +1,127 @@
+{
+ "note": "Invented. Unseen when the questions were written; seen before the rules were rewritten.",
+ "text": [
+  "Siobhan O'Rourke started as a senior analyst in March 2022.",
+  "Shiv O'Rourke sent the complaint at 11.42 pm.",
+  "The payslips are in the name of Siobhán Niamh O'Rourke.",
+  "Ms Orourke asked again for a reply to her complaint.",
+  "Sean O'Rourke collected her laptop from reception.",
+  "Quillon Data Systems, Inc. employed her from March 2022.",
+  "Quillon hired her on a twelve month probation.",
+  "QDS says the role was made redundant in the restructure.",
+  "Quillon Data Services LLC runs the payroll for several companies.",
+  "Quillon Foundation is a charity that shares the same building.",
+  "Robert Lindqvist was her line manager and gave her the warning.",
+  "Rob Lindqvist wrote: \"I gave her the warning because the reports were late.\"",
+  "Bob Lindquist is listed as line manager on the warning letter.",
+  "Roberta Lindqvist works in the Oslo office.",
+  "Aisha Rahman investigated the complaint for human resources.",
+  "Aysha Rahman signed the investigation outcome letter for human resources.",
+  "Aisha Rahimi took notes at the disciplinary meeting.",
+  "Dr Hamish Kerr certified her as unfit for work in May.",
+  "Kerr, Hamish appears on the medical certificate dated 14 May.",
+  "Hamish Carr is a payroll contractor.",
+  "Bluepeak Recruitment Ltd introduced her to the company and was paid a fee.",
+  "Blue Peak Recruitment claimed a second placement fee for introducing her.",
+  "Bluepeak Capital LLP invested in the company in 2020.",
+  "Employment Standards Tribunal of Westmarch listed the claim for hearing.",
+  "ESTW gave directions for the hearing."
+ ],
+ "entities": [
+  {
+   "kind": "PERSON",
+   "names": [
+    "Siobhan O'Rourke",
+    "Shiv O'Rourke",
+    "Siobhán Niamh O'Rourke",
+    "Ms Orourke"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Sean O'Rourke"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Quillon Data Systems, Inc.",
+    "Quillon",
+    "QDS"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Quillon Data Services LLC"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Quillon Foundation"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Robert Lindqvist",
+    "Rob Lindqvist",
+    "Bob Lindquist"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Roberta Lindqvist"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Aisha Rahman",
+    "Aysha Rahman"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Aisha Rahimi"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Dr Hamish Kerr",
+    "Kerr, Hamish"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Hamish Carr"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Bluepeak Recruitment Ltd",
+    "Blue Peak Recruitment"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Bluepeak Capital LLP"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Employment Standards Tribunal of Westmarch",
+    "ESTW"
+   ]
+  }
+ ]
+}

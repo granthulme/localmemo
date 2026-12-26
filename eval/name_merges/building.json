@@ -1,0 +1,134 @@
+{
+ "note": "Invented. Unseen when the questions were written; seen before the rules were rewritten.",
+ "text": [
+  "Marguerite Anne Delacroix-Hughes owns the house at the centre of the dispute.",
+  "Payment claim 4 was served on Marguerite Delacroix-Hughes at the site.",
+  "Mrs Delacroix rang the site office on Tuesday about the cracks in her kitchen slab.",
+  "Peggy Hughes told the builder she would not pay for the slab in her kitchen until it was fixed.",
+  "Rupert Hughes attended two site meetings with his wife.",
+  "Castellan Building Group Pty Ltd signed the contract as builder.",
+  "Invoice 118 was issued by Castellan Building on 9 June for the slab.",
+  "CBG says the slab was poured in line with the engineer's drawings.",
+  "Castellan Building Supplies Pty Ltd sold the concrete and is separately owned.",
+  "Castellan Developments Pty Ltd is a shareholder of the builder.",
+  "Ngoc Anh Tran prepared the structural drawings.",
+  "The drawings were certified by Tran, Ngoc Anh on 2 February.",
+  "Anh Tran said in her report that the slab departed from her structural drawings.",
+  "Andy Tran was the concreter's labourer on the day of the pour.",
+  "Oyelaran Consulting Engineers Ltd was retained to design the footings.",
+  "OCE designed the footings and later withdrew its certificate.",
+  "Michael Brandt is the site supervisor for the builder.",
+  "Mick Brandt kept the site diary and supervised the pour.",
+  "Michelle Brandt processes invoices in the builder's accounts team.",
+  "M. Brandt signed the delivery docket.",
+  "William Ashdown gave the second expert report on the cracking.",
+  "Bill Ashdown inspected the cracking again in August for his supplementary expert report.",
+  "Wilma Ashdown is the certifier from the local council.",
+  "Fenwick Insurance Ltd declined the home warranty claim.",
+  "Kestrel Mutual Ltd, formerly Fenwick Insurance Ltd, now handles the home warranty claim.",
+  "Fenwick & Lowe acts as solicitors for the owner."
+ ],
+ "entities": [
+  {
+   "kind": "PERSON",
+   "names": [
+    "Marguerite Anne Delacroix-Hughes",
+    "Marguerite Delacroix-Hughes",
+    "Mrs Delacroix",
+    "Peggy Hughes"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Rupert Hughes"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Castellan Building Group Pty Ltd",
+    "Castellan Building",
+    "CBG"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Castellan Building Supplies Pty Ltd"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Castellan Developments Pty Ltd"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Ngoc Anh Tran",
+    "Tran, Ngoc Anh",
+    "Anh Tran"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Andy Tran"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Oyelaran Consulting Engineers Ltd",
+    "OCE"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Michael Brandt",
+    "Mick Brandt"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Michelle Brandt"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "M. Brandt"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "William Ashdown",
+    "Bill Ashdown"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Wilma Ashdown"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Fenwick Insurance Ltd",
+    "Kestrel Mutual Ltd"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Fenwick & Lowe"
+   ]
+  }
+ ]
+}

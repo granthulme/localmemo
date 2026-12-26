@@ -1,0 +1,158 @@
+{
+ "note": "Invented. The holdout: names and answers written before the first run, on 2026-12-26.",
+ "text": [
+  "Verity Anne Holloway and Tobias Marsh opened the clinic as equal partners in 2016.",
+  "Verity Holloway resigned as managing partner by letter dated 2 April.",
+  "Dr Holloway says the restraint does not stop her from seeing former patients.",
+  "V. Holloway is shown as a signatory on the clinic's bank account.",
+  "Vee Holloway wrote to the staff: \"I resigned, but I am not leaving my patients.\"",
+  "Lachlan Holloway is a physiotherapist who rents a room at the clinic.",
+  "Tobias Marsh wants the restraint enforced against the partner who left.",
+  "Toby Marsh told the staff that he would take the partner who left to court.",
+  "Tobias R. Marsh signed the partnership deed.",
+  "Tabitha Marsh keeps the clinic's appointment book.",
+  "Fernleigh Medical Partnership Pty Ltd runs the clinic.",
+  "Fernleigh Medical paid the rent for March and April.",
+  "FMP says that it owns the patient records.",
+  "Fernleigh Property Trust owns the building and is the landlord of the clinic.",
+  "Fernleigh Property Trust No 2 owns the car park next door.",
+  "Osprey Health Group Ltd offered to buy the clinic for a fixed price.",
+  "Osprey withdrew its offer to buy the clinic after the resignation.",
+  "Osprey Pathology Ltd collects blood samples at the clinic twice a week.",
+  "Wattle Lane Family Practice is where the partner who resigned now works.",
+  "Wattle Lane Practice hired her in May, two weeks after she resigned.",
+  "Ishaan Venkataraman is the accountant who valued the partnership.",
+  "Ishan Venkataraman revised his valuation of the partnership in June.",
+  "Mr Venkat sent the partners an invoice for the valuation.",
+  "Ingrid Venn is the practice nurse.",
+  "Beatriz Salgado-Moreno is the patient whose complaint started the dispute.",
+  "Beatriz Salgado complained that her records had been copied.",
+  "Ms Salgado Moreno asked for her records to be returned.",
+  "Bruno Moreno repaired the clinic's computers.",
+  "Colborne & Pike act for the partner who resigned.",
+  "Colborne Pike sent the reply about the restraint on 9 May.",
+  "Pike Colborne Insurance Brokers arranged the clinic's cover.",
+  "Medical Practitioners Registry of Eastmark received the complaint about the records.",
+  "MPRE closed the complaint about the records without action."
+ ],
+ "entities": [
+  {
+   "kind": "PERSON",
+   "names": [
+    "Verity Anne Holloway",
+    "Verity Holloway",
+    "Dr Holloway",
+    "V. Holloway",
+    "Vee Holloway"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Lachlan Holloway"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Tobias Marsh",
+    "Toby Marsh",
+    "Tobias R. Marsh"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Tabitha Marsh"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Fernleigh Medical Partnership Pty Ltd",
+    "Fernleigh Medical",
+    "FMP"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Fernleigh Property Trust"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Fernleigh Property Trust No 2"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Osprey Health Group Ltd",
+    "Osprey"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Osprey Pathology Ltd"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Wattle Lane Family Practice",
+    "Wattle Lane Practice"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Ishaan Venkataraman",
+    "Ishan Venkataraman",
+    "Mr Venkat"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Ingrid Venn"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Beatriz Salgado-Moreno",
+    "Beatriz Salgado",
+    "Ms Salgado Moreno"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Bruno Moreno"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Colborne & Pike",
+    "Colborne Pike"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Pike Colborne Insurance Brokers"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Medical Practitioners Registry of Eastmark",
+    "MPRE"
+   ]
+  }
+ ]
+}

@@ -27,6 +27,7 @@ import unicodedata
 from pathlib import Path
 from typing import Callable
 
+import name_links as nl
 import redaction_keep as rk
 from name_classify import CONNECTORS, MARKS, UPPER
 
@@ -257,12 +258,17 @@ class Redactor:
             self._add(alias, kind, canonical, ANY_CASE)
         for phrase, kind in self._split_joined():
             self._add(phrase, kind, phrase, ANY_CASE if kind == "PERSON" else CAPITALISED)
+        self._apply_pins()
         self._link_short_names()
+        self._link_names()
+        self._apply_pins()
+        self.names.sort(key=lambda t: -len(t[0]))
+
+    def _apply_pins(self) -> None:
         for i, n in enumerate(self.names):
             pin = self._pinned.get(key(n[0]))
             if pin and (n[1], n[2]) != pin:
                 self.names[i] = (n[0], pin[0], pin[1], *n[3:])
-        self.names.sort(key=lambda t: -len(t[0]))
 
     def _split_joined(self) -> list[tuple[str, str]]:
         """Found names, with each joined name ("Ángel Ruiz of Bellweather & Strand LLP") split at its
@@ -325,24 +331,39 @@ class Redactor:
                 self.names.append((a, kind, canonical, mode))
 
     def _link_short_names(self) -> None:
-        """A found name that is the leading words of exactly one other entity of the same kind ("Acme" and
-        "Acme Robotics, Inc."), or for a person the surname of exactly one other person ("Dupont" and
-        "Mireille Dupont"), shares that entity's placeholder. Never across a connector: "Ángel Ruiz" is
-        not linked into "Ángel Ruiz of ...". Matter-list entities keep their own."""
+        """A found place (or other name that is not a person or company, see _link_names) that is the leading
+        words of exactly one other entity of the same kind shares that entity's placeholder. Never across a
+        connector. Matter-list entities keep their own."""
         entities: dict[str, dict[str, list[str]]] = {}
         for n in self.names:
             entities.setdefault(n[1], {})[n[2]] = _words(n[2])
         for i, n in enumerate(self.names):
             alias, kind, canonical = n[0], n[1], n[2]
-            if key(alias) != key(canonical) or key(canonical) in self._listed:
+            if kind in nl.KINDS or key(alias) != key(canonical) or key(canonical) in self._listed:
                 continue
             w = _words(alias)
             fits = {c for c, cw in entities.get(kind, {}).items()
                     if key(c) != key(canonical) and len(cw) > len(w)
-                    and ((cw[:len(w)] == w and cw[len(w)] not in CONNECTORS)
-                         or (kind == "PERSON" and cw[-len(w):] == w and cw[-len(w) - 1] not in CONNECTORS))}
+                    and cw[:len(w)] == w and cw[len(w)] not in CONNECTORS}
             if len(fits) == 1:
                 self.names[i] = (alias, kind, fits.pop(), *n[3:])
+
+    def _link_names(self) -> None:
+        """Written forms of one person or company share a placeholder ("Mireille Dupont", "Mireille C. Dupont"
+        and "Dupont"): see name_links. An entity on the matter list, or already emitted, never moves."""
+        pinned = set(self._pinned.values())
+        listed = {(kind, name) for _, kind, name in self._listed_entries}
+        ents: dict[tuple[str, str], nl.Entity] = {}
+        for alias, kind, canonical, *_ in self.names:
+            if kind not in nl.KINDS:
+                continue
+            on_list = (kind, canonical) in listed
+            e = ents.setdefault((kind, canonical), nl.Entity(kind, canonical, [], on_list or (kind, canonical) in pinned,
+                                                             on_list))
+            e.forms.append(alias)
+            e.organisation = e.organisation or rk.strip_suffix(alias) != alias
+        shared = nl.auto_links(list(ents.values()))
+        self.names = [(n[0], n[1], shared.get((n[1], n[2]), n[2]), *n[3:]) for n in self.names]
 
     def add_names(self, found: list[tuple[str, str]]) -> None:
         """Add identifiers found in the document itself (phrase, kind), e.g. by the local model.
@@ -631,7 +652,7 @@ def model_identifiers(text: str, model, matter: dict | None = None, cache: dict 
     found = [(p, MODEL_KIND[lab]) for p, lab in labels.items() if lab in nc.IDENTIFIER]
     # A kept phrase that is the short form of a name is redacted too: its leading words ('Pinecrest' for
     # 'Pinecrest Analytics, Inc.'), or a person's surname ('Dupont' for 'Mireille Dupont'). The Redactor
-    # gives it the longer name's placeholder when exactly one name fits (see Redactor._link_short_names).
+    # gives it the longer name's placeholder when exactly one name fits (see Redactor._link_names).
     names = [(w, kind) for w, kind in [(_words(k), known_kind[k]) for k in known] + [(_words(p), k) for p, k in found]
              if w]
     for piece in ruled + [p for p, lab in labels.items() if lab not in nc.IDENTIFIER]:

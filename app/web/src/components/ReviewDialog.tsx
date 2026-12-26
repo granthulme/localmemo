@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -41,10 +41,12 @@ import {
   countExact,
   fetchReview,
   fetchReviewFile,
+  markDistinct,
   searchReview,
   type EntityKind,
   type Matter,
   type ReviewEditOp,
+  type ReviewDetail,
   type ReviewEditResult,
   type ReviewFile,
   type ReviewMark,
@@ -52,6 +54,14 @@ import {
   type ReviewProblem,
   type ReviewRow,
 } from "@/lib/matters";
+import {
+  filterSuggestions,
+  suggestionCount,
+  suggestionLabel,
+  withSuggestions,
+  type MergeSuggestion,
+  type SuggestionSide,
+} from "@/lib/mergeSuggestions";
 import { cellOffset, selectedText, toUtf16 } from "@/lib/reviewSelection";
 import { cn } from "@/lib/utils";
 
@@ -662,13 +672,134 @@ function ProblemStrip({
   );
 }
 
-/** Every value replaced in this file, with the placeholder that stands for it. */
+/** A sentence from the documents, three lines at most until it is opened. */
+function Sentence({ text }: { text: string }) {
+  const [open, setOpen] = React.useState(false);
+  const [long, setLong] = React.useState(false);
+  const ref = React.useRef<HTMLSpanElement | null>(null);
+  React.useLayoutEffect(() => {
+    if (ref.current && !open) setLong(ref.current.scrollHeight > ref.current.clientHeight + 1);
+  }, [text, open]);
+  if (!text) return null;
+  return (
+    <span className="block text-[11px] leading-snug text-muted-foreground">
+      <span ref={ref} className={cn("break-words", open ? "block" : "line-clamp-3")}>
+        “{text}”
+      </span>
+      {long && (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          className="cursor-pointer underline underline-offset-2 hover:text-foreground"
+        >
+          {open ? "less" : "more"}
+        </button>
+      )}
+    </span>
+  );
+}
+
+/** Pairs that may be the same person or company, for the whole matter. Each is decided on its own. */
+function SuggestedMerges({
+  suggestions,
+  unchecked,
+  disabled,
+  onCheck,
+  onEdit,
+  onDistinct,
+}: {
+  suggestions: MergeSuggestion[];
+  unchecked: number;
+  disabled: boolean;
+  onCheck: (term: string) => void;
+  onEdit: (ops: ReviewEditOp[]) => void;
+  onDistinct: (id: string) => void;
+}) {
+  const note = unchecked > 0 && (
+    <p className="border-t border-border/40 px-3 py-1.5 text-[11px] text-muted-foreground">
+      Not every pair of names could be checked.
+    </p>
+  );
+  if (suggestions.length === 0) return note || null;
+  const side = (x: SuggestionSide) => (
+    <div className="flex flex-col gap-0.5">
+      <button
+        type="button"
+        onClick={() => onCheck(x.name)}
+        title="Search for this value"
+        className="flex cursor-pointer items-start gap-1.5 text-left hover:underline"
+      >
+        <span className="min-w-0 flex-1 font-medium break-words">{x.name}</span>
+        <span className="shrink-0 rounded bg-local-subtle px-1 font-mono text-[11px] text-local">{x.placeholder}</span>
+      </button>
+      <Sentence text={x.sentence} />
+    </div>
+  );
+  return (
+    <section aria-label="Suggested merges" className="border-b border-border bg-muted/30 text-xs">
+      <div className="px-3 pt-2 pb-1.5">
+        <h3 className="font-medium">Suggested merges ({suggestions.length})</h3>
+        <p className="text-[11px] leading-snug text-muted-foreground">
+          These may be the same person or company. Nothing is merged until you choose.
+        </p>
+      </div>
+      <ul>
+        {suggestions.map((s) => (
+          <li key={s.id} className="flex flex-col gap-1.5 border-t border-border/40 px-3 py-2">
+            <span
+              className={cn(
+                "w-fit rounded border px-1.5 text-[11px] font-medium",
+                s.status === "likely"
+                  ? "border-local-border bg-local-subtle text-local"
+                  : "border-egress-border bg-egress-subtle text-egress"
+              )}
+            >
+              {suggestionLabel(s.status)}
+            </span>
+            {side(s.into)}
+            {side(s.from)}
+            <div className="flex gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                disabled={disabled}
+                aria-label={`Merge ${s.from.name} into ${s.into.name}`}
+                onClick={() => onEdit([{ op: "merge", term: s.from.name, into: s.into.name }])}
+              >
+                Merge
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={disabled}
+                aria-label={`${s.from.name} and ${s.into.name} are not the same`}
+                onClick={() => onDistinct(s.id)}
+              >
+                Not the same
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {note}
+    </section>
+  );
+}
+
+/** Suggested merges first, then every value replaced in this file, with the placeholder that stands for it. */
 function IdentifierPanel({
+  suggestions,
+  unchecked,
+  onDistinct,
   marks,
   onCheck,
   onEdit,
   disabled,
 }: {
+  suggestions: MergeSuggestion[];
+  unchecked: number;
+  onDistinct: (id: string) => void;
   marks: ReviewMark[];
   onCheck: (term: string) => void;
   onEdit: (ops: ReviewEditOp[]) => void;
@@ -677,6 +808,7 @@ function IdentifierPanel({
   const [filter, setFilter] = React.useState("");
   const [confirmKeep, setConfirmKeep] = React.useState<string | null>(null);
   const f = filter.trim().toLowerCase();
+  const suggested = filterSuggestions(suggestions, filter);
   const shown = marks.filter(
     (m) =>
       !f ||
@@ -708,7 +840,17 @@ function IdentifierPanel({
           type, or merge it into another identifier.
         </p>
       </div>
-      <ul className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+      <SuggestedMerges
+        suggestions={suggested}
+        unchecked={unchecked}
+        disabled={disabled}
+        onCheck={onCheck}
+        onEdit={onEdit}
+        onDistinct={onDistinct}
+      />
+      {suggested.length > 0 && <h3 className="px-3 pt-2.5 pb-1 text-xs font-medium">All redacted identifiers</h3>}
+      <ul>
         {shown.length === 0 && (
           <li className="px-3 py-4 text-xs text-muted-foreground">
             {marks.length === 0 ? "Nothing was replaced in this file." : "No match."}
@@ -787,6 +929,24 @@ function IdentifierPanel({
                             ))}
                         </DropdownMenuSubContent>
                       </DropdownMenuSub>
+                      {(m.separable?.length ?? 0) > 0 && (
+                        <DropdownMenuSub>
+                          <DropdownMenuSubTrigger>Separate…</DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
+                            <DropdownMenuGroup>
+                              <DropdownMenuLabel>Not the same as “{m.canonical}”</DropdownMenuLabel>
+                              {m.separable?.map((name) => (
+                                <DropdownMenuItem
+                                  key={name}
+                                  onClick={() => onEdit([{ op: "separate", value: m.canonical, name }])}
+                                >
+                                  {name}
+                                </DropdownMenuItem>
+                              ))}
+                            </DropdownMenuGroup>
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                      )}
                         </>
                       )}
                     </DropdownMenuGroup>
@@ -832,6 +992,7 @@ function IdentifierPanel({
           </li>
         ))}
       </ul>
+      </div>
     </aside>
   );
 }
@@ -920,7 +1081,10 @@ export function ReviewDialog({ matter, open, onOpenChange, onApprove, onAddTerm,
     (summary.data && !summary.isPlaceholderData && summary.data.reviewId !== reviewId) ||
     (fileQuery.data && !fileQuery.isPlaceholderData && fileQuery.data.reviewId !== reviewId) ||
     (search.data && !search.isPlaceholderData && search.data.reviewId !== reviewId);
-  const busy = editing || updating || approving || Boolean(stale);
+  const [marking, setMarking] = React.useState(false);
+  const busy = editing || marking || updating || approving || Boolean(stale);
+  const suggestions = summary.data?.suggestions ?? [];
+  const unchecked = summary.data?.suggestionsUnchecked ?? 0;
 
   const thisFile = search.data?.files.find((f) => f.id === selected);
   const totalRedacted = search.data?.totals.redacted ?? 0;
@@ -968,6 +1132,27 @@ export function ReviewDialog({ matter, open, onOpenChange, onApprove, onAddTerm,
       return err instanceof Error && err.message === "prepare_again" ? "prepare_again" : null;
     } finally {
       setEditing(false);
+    }
+  };
+
+  const queryClient = useQueryClient();
+  const notTheSame = async (id: string) => {
+    if (!reviewId || marking) return;
+    setMarking(true);
+    setEditNote(null);
+    try {
+      const left = await markDistinct(matter.id, reviewId, id);
+      // The review id stays the same, so nothing would load the shorter list by itself.
+      queryClient.setQueryData<ReviewDetail>(["review", matter.id, reviewId], (old) => withSuggestions(old, left));
+    } catch (err) {
+      const text = err instanceof Error ? err.message : "";
+      setEditNote({
+        tone: "error",
+        text: text === "stale_review" ? "The redaction changed since this window opened. Close it and review again."
+          : text || "Could not save that.",
+      });
+    } finally {
+      setMarking(false);
     }
   };
 
@@ -1221,6 +1406,9 @@ export function ReviewDialog({ matter, open, onOpenChange, onApprove, onAddTerm,
             {summary.data && files.length > 1 && !selected && (
               <div className="flex flex-col gap-2 overflow-y-auto p-4">
                 <p className="text-xs text-muted-foreground">Choose a file to compare its original and redacted text.</p>
+                {suggestions.length > 0 && (
+                  <p className="text-xs font-medium">{suggestionCount(suggestions.length)}. Open a file to review them.</p>
+                )}
                 {files.map((f) => {
                   const s = search.data?.files.find((x) => x.id === f.id);
                   return (
@@ -1267,10 +1455,20 @@ export function ReviewDialog({ matter, open, onOpenChange, onApprove, onAddTerm,
                   </div>
                 )}
                 {fileQuery.data?.tooLarge && (
+                  <div className="min-h-0 flex-1 overflow-y-auto">
                   <div className="p-4 text-xs text-muted-foreground">
                     This file is too large to show side by side. Use the search above: its counts cover
                     the whole file.
                     {problems.some((x) => x.fileId === selected) && " Use the buttons above to redact what needs fixing."}
+                  </div>
+                  <SuggestedMerges
+                    suggestions={suggestions}
+                    unchecked={unchecked}
+                    disabled={busy}
+                    onCheck={(term) => setQ(term.slice(0, 200))}
+                    onEdit={(ops) => void runEdit(ops)}
+                    onDistinct={(id) => void notTheSame(id)}
+                  />
                   </div>
                 )}
                 {fileQuery.data && !fileQuery.data.tooLarge && (
@@ -1294,6 +1492,9 @@ export function ReviewDialog({ matter, open, onOpenChange, onApprove, onAddTerm,
                         onRedact={(text) => void runEdit([{ op: "exact", text }])}
                       />
                       <IdentifierPanel
+                        suggestions={suggestions}
+                        unchecked={unchecked}
+                        onDistinct={(id) => void notTheSame(id)}
                         marks={fileQuery.data.marks ?? []}
                         onCheck={(term) => setQ(term.slice(0, 200))}
                         onEdit={(ops) => void runEdit(ops)}
@@ -1363,7 +1564,7 @@ export function ReviewDialog({ matter, open, onOpenChange, onApprove, onAddTerm,
               <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={approving}>
                 Close
               </Button>
-              <Button type="button" onClick={approve} disabled={approving || editing || !reviewId || !summary.data || updating || blocked || Boolean(stale)}>
+              <Button type="button" onClick={approve} disabled={approving || editing || marking || !reviewId || !summary.data || updating || blocked || Boolean(stale)}>
                 {approving ? <Loader2Icon className="animate-spin" data-icon="inline-start" /> : <SendIcon data-icon="inline-start" />}
                 Approve and send
               </Button>

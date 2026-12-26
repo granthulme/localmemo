@@ -1,0 +1,103 @@
+{
+ "note": "Invented. Used while the rules and questions were developed.",
+ "text": [
+  "Harrowgate Logistics Pty Ltd is the carrier under the freight agreement.",
+  "The late delivery notice was sent to the carrier, Harrowgate Logistic Pty Ltd, on 4 May.",
+  "HGL accepted in its reply that, as carrier, it had missed the delivery window.",
+  "Harrowgate Holdings Pty Ltd is the parent company of the carrier and gave a guarantee.",
+  "Stellan Trust No 1 owns the warehouse in the north.",
+  "Stellan Trust No 2 owns the trucks and leases them to the carrier.",
+  "Tamsin Cartons Ltd signed the freight agreement as customer in 2021.",
+  "Northbrook Packaging Ltd, which changed its name from Tamsin Cartons Ltd in 2023, is the customer.",
+  "Meridian Freight Services supplied two relief drivers.",
+  "Meridian Finance Services lent money to the customer.",
+  "Commonwealth Mercantile Bank holds the security deposit.",
+  "CMB confirmed that it still holds the security deposit as banker.",
+  "Daniel Okafor is the carrier's operations manager.",
+  "Dan Okafor wrote on behalf of the carrier's operations team, which he manages.",
+  "Daniela Okafor is the customer's finance director.",
+  "Jonathan Reyes drove the truck on the night of the accident.",
+  "Jon Reyes told police that he was driving the truck when it left the road.",
+  "John Reyes is the insurance assessor who inspected the truck a week later."
+ ],
+ "entities": [
+  {
+   "kind": "PARTY",
+   "names": [
+    "Harrowgate Logistics Pty Ltd",
+    "Harrowgate Logistic Pty Ltd",
+    "HGL"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Harrowgate Holdings Pty Ltd"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Stellan Trust No 1"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Stellan Trust No 2"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Tamsin Cartons Ltd",
+    "Northbrook Packaging Ltd"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Meridian Freight Services"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Meridian Finance Services"
+   ]
+  },
+  {
+   "kind": "PARTY",
+   "names": [
+    "Commonwealth Mercantile Bank",
+    "CMB"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Daniel Okafor",
+    "Dan Okafor"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Daniela Okafor"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Jonathan Reyes",
+    "Jon Reyes"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "John Reyes"
+   ]
+  }
+ ]
+}
