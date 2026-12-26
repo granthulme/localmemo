@@ -176,7 +176,27 @@ def _state_code_in_address(text: str, s: int, e: int, code: str) -> bool:
     return bool(re.search(r"[A-Z][^\W\d_]+,[ \t]*$", before) or re.match(r"[ \t]+\d{4,5}(?:-\d{4})?\b", after))
 
 
+# A word before a single capital that makes it a reference, not an initial: "Exhibit B. Dupont signed."
+_REFERENCES = {"Exhibit", "Annexure", "Annex", "Appendix", "Schedule", "Section", "Part", "Article", "Paragraph",
+               "Clause", "Division", "Table", "Figure", "Option", "Class", "Series"}
+_INITIALS = re.compile(rf"[^\S\n]+[{UPPER}][{MARKS}]*(?:\.[^\S\n]*|[^\S\n]+)(?:[{UPPER}][{MARKS}]*(?:\.[^\S\n]*|[^\S\n]+))?")
+
+
 def _phrases(text: str):
+    """The runs of _runs, and also two runs joined by one or two middle initials ("Mireille C. Dupont"), so that
+    the initial is redacted with the name. Each run is still given on its own: nothing is lost by joining."""
+    before = None
+    for s, e in _runs(text):
+        if before and _INITIALS.fullmatch(text, before[1], s):
+            word = text[before[0]:before[1]].split()[-1]
+            if not (word.title() in _REFERENCES or word in _FUNCTION or rk.is_kept(word) or rk.is_common_word(word)
+                    or _POSSESSIVE.search(word)):
+                yield before[0], e
+        yield s, e
+        before = (s, e)
+
+
+def _runs(text: str):
     """(start, end) of each run of capitalised words on one line, with at most one connector between two
     of them. A line break ends a phrase, so a signature block's "EMPLOYEE", name and "Date" stay apart."""
     words = list(_WORD.finditer(text))

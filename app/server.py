@@ -1003,7 +1003,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"reviewId": rev["review_id"], **(matters._review_summary(mid) or {}),
                                "files": wire["files"], "problems": wire.get("problems") or [],
                                "problemsMore": wire.get("problemsMore") or 0,
-                               "repaired": wire.get("repaired") or [], "exact": wire.get("exact") or []})
+                               "repaired": wire.get("repaired") or [], "exact": wire.get("exact") or [],
+                               **matters.suggestions_wire(rev, matters.get(mid))})
         if len(parts) == 5 and parts[4] == "search":            # before the file route
             qs = parse_qs(urlparse(self.path).query)
             return self._json(matters.search_review(mid, (qs.get("q") or [""])[0], exact=qs.get("exact") == ["1"]))
@@ -1052,6 +1053,8 @@ class Handler(BaseHTTPRequestHandler):
             route = lambda: self._post_discard(parts[2])  # noqa: E731
         if route is None and parts[:2] == ["api", "matters"] and parts[3:] == ["review", "edit"]:
             route = lambda: self._post_review_edit(parts[2])  # noqa: E731
+        if route is None and parts[:2] == ["api", "matters"] and parts[3:] == ["review", "distinct"]:
+            route = lambda: self._post_review_distinct(parts[2])  # noqa: E731
         if route is None:
             self.close_connection = True
             return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
@@ -1146,6 +1149,12 @@ class Handler(BaseHTTPRequestHandler):
         m, unkept = matters.reapply_review(mid, body.get("reviewId"), body.get("ops"))
         return self._json({"matter": matters.to_wire(m), "review": matters._review_summary(mid),
                            "unkeptUnredacted": unkept})
+
+    def _post_review_distinct(self, mid: str):
+        body = self._read_json_body()
+        if set(body) - {"reviewId", "id"}:
+            raise matters.MatterError(HTTPStatus.BAD_REQUEST, "unexpected fields")
+        return self._json(matters.mark_distinct(mid, body.get("reviewId"), body.get("id")))
 
     def _delete_matter(self, mid: str):
         matters.delete(mid)

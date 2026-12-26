@@ -1,0 +1,77 @@
+{
+ "note": "Invented. Used while the rules and questions were developed.",
+ "text": [
+  "Eleanor Margaret Whitcombe is the executor of the estate and the elder daughter of the deceased.",
+  "Letters of administration were first sought by Eleanor Whitcombe on 3 March.",
+  "The bank statements were addressed to Eleanor M. Whitcombe as executor.",
+  "Nell Whitcombe, as the family calls the executor, kept the keys to the house.",
+  "The receipt for the executor's filing fee is made out to Eleanor Whitcomb.",
+  "Edward Whitcombe is the executor's younger brother and contests the will.",
+  "An email signed E. Whitcombe says: \"I contest my sister's appointment as executor.\"",
+  "Thomas Whitcombe Sr made the will in 2015 and died in January.",
+  "Thomas Whitcombe Jr is the grandson of the deceased and was left the boat.",
+  "Priya Raman is the treating doctor who assessed the deceased's capacity.",
+  "The hospital index lists the capacity report under Raman, Priya.",
+  "Priya Ramanathan is the bookkeeper who prepared the estate accounts.",
+  "Catherine Doyle witnessed the will at the solicitor's office.",
+  "Cathy Doyle said in her statement that she watched the deceased sign the will as a witness.",
+  "Colin Doyle is the neighbour who found the second will."
+ ],
+ "entities": [
+  {
+   "kind": "PERSON",
+   "names": [
+    "Eleanor Margaret Whitcombe",
+    "Eleanor Whitcombe",
+    "Eleanor M. Whitcombe",
+    "Nell Whitcombe",
+    "Eleanor Whitcomb"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Edward Whitcombe",
+    "E. Whitcombe"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Thomas Whitcombe Sr"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Thomas Whitcombe Jr"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Priya Raman",
+    "Raman, Priya"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Priya Ramanathan"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Catherine Doyle",
+    "Cathy Doyle"
+   ]
+  },
+  {
+   "kind": "PERSON",
+   "names": [
+    "Colin Doyle"
+   ]
+  }
+ ]
+}

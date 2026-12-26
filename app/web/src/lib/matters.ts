@@ -1,3 +1,4 @@
+import type { Suggestions } from "@/lib/mergeSuggestions";
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -124,6 +125,8 @@ export interface ReviewMark {
   source?: "pattern" | "matter_number" | "list" | "model" | "exact" | "repaired";
   count: number;
   surfaces: string[];
+  /** Other names that share this placeholder and can be given their own. */
+  separable?: string[];
 }
 
 export interface ReviewFile {
@@ -180,7 +183,7 @@ export type ReviewDetail = Omit<ReviewSummary, "files" | "problems" | "repaired"
   /** Places the final check redacted by itself, by widening. */
   repaired: ReviewPlace[];
   exact: string[];
-};
+} & Partial<Suggestions>;
 
 /** The opening questions of a client matter. Each is answered or skipped before it can be mapped. */
 export interface Intake {
@@ -331,6 +334,7 @@ export type ReviewEditOp =
   | { op: "add"; name: string; kind: EntityKind }
   | { op: "kind"; term: string; kind: EntityKind }
   | { op: "merge"; term: string; into: string }
+  | { op: "separate"; value: string; name: string }
   | { op: "exact"; text: string }
   | { op: "unexact"; text: string };
 
@@ -344,6 +348,11 @@ export interface ReviewEditResult {
 /** Re-apply edits to the review on this machine (no local model). The result is a new review. */
 export function editReviewRequest(matterId: string, reviewId: string, ops: ReviewEditOp[]) {
   return api<ReviewEditResult>(`${mpath(matterId)}/review/edit`, jsonInit("POST", { reviewId, ops }));
+}
+
+/** "Not the same": never suggest this pair again. Nothing in the redaction changes. */
+export function markDistinct(matterId: string, reviewId: string, id: string) {
+  return api<Suggestions>(`${mpath(matterId)}/review/distinct`, jsonInit("POST", { reviewId, id }));
 }
 
 /** Failed uploads kept on the page for a matter until dismissed. */

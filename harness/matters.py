@@ -37,11 +37,13 @@ sys.path.insert(0, str(HERE))
 import build_index as bi  # noqa: E402
 import build_map as bm  # noqa: E402
 import intake  # noqa: E402
+import merge_suggestions as ms  # noqa: E402
+import name_links as nl  # noqa: E402
 import ocr  # noqa: E402  (standard library only at import; the OCR packages load when OCR runs)
 import redact  # noqa: E402
 
 MATTERS_DIR = ROOT / "matters"
-PIPELINE_VERSION = 5                         # bump when redaction or the map instructions change: forces a re-map
+PIPELINE_VERSION = 6                         # bump when redaction or the map instructions change: forces a re-map
 TITLE = "Client matter"                      # the only title Savant ever sees
 CHARS_PER_TOKEN = 3.2                        # legal text, as in run_branches.py
 MAX_PROMPT_TOKENS = 3_200_000                # leaves >= 0.8M of the 4M window for output
@@ -100,6 +102,7 @@ ACTIVE: dict[str, str] = {}                  # matter id -> running map job id (
 _REAPPLYING: set[str] = set()                # matters whose review is being re-applied (this process only)
 PATTERN_KINDS = frozenset(k for k, _ in redact.PATTERNS)
 MAX_EDIT_OPS = 50
+MAX_DISTINCT = 500                           # pairs of names marked "Not the same"
 OCR_ACTIVE: dict[str, threading.Thread] = {}  # matter id -> its OCR worker (this process only)
 _ocr_cancel: dict[str, threading.Event] = {}  # set when the matter is deleted, so its worker stops
 _locks: dict[str, threading.Lock] = {}
@@ -554,8 +557,9 @@ def recover_stale() -> int:
                 else:
                     _drop_review(mid, m)
                 m["map_error"] = "The previous send was interrupted and may or may not have reached Savant."
-            elif st == "awaiting_review" and not current_review(mid):
-                _drop_review(mid, m)
+            elif st == "awaiting_review" and not ((rev := current_review(mid))
+                                                  and rev["matter_hash"] == matter_hash(m, rev["names_model"])):
+                _drop_review(mid, m)             # missing, or made by an older version: it could not be approved
             else:
                 continue
             _save(m)
@@ -1832,7 +1836,7 @@ def ollama_names_model(name: str | None = None, host: str | None = None):
 #
 # matters/<id>/review/<review_id>/  immutable once renamed into place:
 #   prompt.txt, redaction_map.local.json, name_labels.local.json, names.local.json, spans.local.json,
-#   files/<file_id>.redacted.txt, review.json
+#   merge_suggestions.local.json, files/<file_id>.redacted.txt, review.json
 # matters/<id>/review/current       names the live preparation (replaced atomically)
 
 def _review_root(mid: str) -> Path:
@@ -2047,6 +2051,79 @@ def _assemble_preparation(m: dict, names_model_name: str, h: str, r: redact.Reda
     return files, review
 
 
+def _placeholder_kind(ph: str) -> str:
+    return (redact.PLACEHOLDER.fullmatch(ph) or [None, ""])[1]
+
+
+SUGGESTIONS_FILE = "merge_suggestions.local.json"            # in a review folder; never part of a prompt
+
+
+def _suggest_merges(m: dict, model, r: redact.Redactor, bodies: list[str], spans: list, skipped: list[bool],
+                    emit: Callable[..., None]) -> str:
+    """SUGGESTIONS_FILE for a finished redaction. A failure here means fewer suggestions, never a failed job."""
+    suggestions, unchecked = [], 0
+    try:
+        ents = ms.entities(r.table, _placeholder_kind, bodies, spans, skipped)
+        if model is not None and len(ents) > 1:
+            emit("stage", stage="merges", text="Looking for names that may be the same")
+            path = _inside(_folder(m["id"]), "merge_checks.local.json")
+            try:
+                cache = {str(k): str(v) for k, v in json.loads(path.read_text(encoding="utf-8")).items()}
+            except (OSError, ValueError, AttributeError):
+                cache = {}
+            distinct = ms.Current(r.names, r.table, _placeholder_kind).distinct(m.get("distinct_names") or [])
+            suggestions, unchecked = ms.suggest(model, ents, distinct, cache, log=lambda s: emit("log", text=s))
+            with lock(m["id"]):
+                if (_folder(m["id"]) / "matter.json").is_file():
+                    _write_json(path, cache)
+    except Exception as exc:  # noqa: BLE001
+        emit("log", text=f"Could not look for names that may be the same ({type(exc).__name__})")
+    return json.dumps({"suggestions": suggestions, "unchecked": unchecked}, indent=1, ensure_ascii=False)
+
+
+def live_suggestions(rev: dict, m: dict) -> tuple[list[dict], int]:
+    """(suggested merges that still apply to this review, pairs of names that were not checked)."""
+    d = rev["_dir"]
+    try:
+        stored = json.loads((d / SUGGESTIONS_FILE).read_text(encoding="utf-8"))
+        names = json.loads((d / "names.local.json").read_text(encoding="utf-8"))
+        table = json.loads((d / "redaction_map.local.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):                               # an older review has none
+        return [], 0
+    listed = {nl.plain(a) for e in m.get("entities", []) for a in [e["name"], *e.get("aliases", [])]}
+    return (ms.live(stored["suggestions"], ms.Current(names, table, _placeholder_kind), m.get("distinct_names") or [],
+                    listed), stored["unchecked"])
+
+
+def suggestions_wire(rev: dict, m: dict) -> dict:
+    found, unchecked = live_suggestions(rev, m)
+    return {"suggestions": [{k: v for k, v in s.items() if k != "pairs"} for s in found],
+            "suggestionsUnchecked": unchecked}
+
+
+def mark_distinct(mid: str, review_id, sid) -> dict:
+    """"Not the same": never suggest this pair again. The redaction and the review stay as they are."""
+    if not isinstance(review_id, str) or not REVIEW_ID.match(review_id) or not isinstance(sid, str):
+        raise MatterError(400, "reviewId and id are required")
+    with lock(mid):
+        _refuse_if_active(mid)
+        m, rev = _load(mid), current_review(mid)
+        if rev is None:
+            raise MatterError(404, "no redaction is waiting for review")
+        if (rev["review_id"] != review_id or m.get("map_status") not in ("awaiting_review", "failed")
+                or rev["matter_hash"] != matter_hash(m, rev["names_model"])):
+            raise MatterError(409, "stale_review", status=m.get("map_status"))
+        hit = next((s for s in live_suggestions(rev, m)[0] if s["id"] == sid), None)
+        if hit:                                                  # else already marked, or gone: nothing to do
+            stored = list(m.get("distinct_names") or [])
+            stored += [p for n, p in enumerate(hit["pairs"]) if p not in stored and p not in hit["pairs"][:n]]
+            if len(stored) > MAX_DISTINCT:
+                raise MatterError(422, "Too many names marked as not the same")
+            m["distinct_names"] = stored
+            _save(m)
+        return suggestions_wire(rev, m)
+
+
 def _dedupe_found(found: list) -> list:
     seen, out = set(), []
     for p, k in found:
@@ -2182,6 +2259,7 @@ def run_prepare(mid: str, emit: Callable[..., None], names_model_factory: Callab
         files, review = _assemble_preparation(m, names_model_name, h, r, bodies, red_bodies, labels, spans,
                                               _dedupe_found(found), warnings, skipped, prompt, est, items, more,
                                               repaired)
+        files[SUGGESTIONS_FILE] = _suggest_merges(m, model, r, bodies, spans, skipped, emit)
         rid = _write_preparation(mid, files, review)
         with lock(mid):
             m = _load(mid)
@@ -2397,6 +2475,7 @@ def discard_review(mid: str) -> dict:
 
 _OP_KEYS = {"keep": {"op", "term"}, "unkeep": {"op", "term"}, "add": {"op", "name", "kind"},
             "kind": {"op", "term", "kind"}, "merge": {"op", "term", "into"},
+            "separate": {"op", "value", "name"},
             "exact": {"op", "text"}, "unexact": {"op", "text"}}
 
 
@@ -2464,6 +2543,18 @@ def apply_ops(ops: list[dict], ents: list[dict], never: list[str], found: list, 
     ents = [{"name": e["name"], "kind": e["kind"], "aliases": list(e.get("aliases", []))} for e in ents]
     never, found, unkept = list(never), [tuple(x) for x in found], []
     kind_of = {_norm_term(a): k for a, k, *_ in (tuple(n) for n in names)}
+    together: dict[str, list[str]] = {}                  # value -> every name recorded as that entity
+    for a, _k, value, *_ in (tuple(n) for n in names):
+        together.setdefault(_norm_term(value), []).append(a)
+
+    def linked(value: str) -> list[str]:
+        """The names redacted as `value` by the rules: they go where it goes, unless the user listed them."""
+        kind = kind_of.get(_norm_term(value), "")
+        out = {nl.trivial_key(kind, value): ""}         # "Acme" needs no mention beside "Acme Ltd"
+        for a in together.get(_norm_term(value), []):
+            if _holder(ents, a) is None:
+                out.setdefault(nl.trivial_key(kind, a), a)
+        return [a for a in out.values() if a]
 
     def refuse_protected(*terms: str) -> None:
         for t in terms:
@@ -2514,6 +2605,30 @@ def apply_ops(ops: list[dict], ents: list[dict], never: list[str], found: list, 
                 _strip_alias(ents, t)
                 ents.append({"name": t, "kind": op["kind"], "aliases": []})
             never = _without(never, t)
+        elif kind_op == "separate":
+            value, name = op["value"], op["name"]
+            refuse_protected(value, name)
+            i = _holder(ents, value)
+            e = ents[i] if i is not None and _norm_term(ents[i]["name"]) == _norm_term(value) else None
+            if (i is not None and e is None) or any(_norm_term(x) == _norm_term(value) for x in never):
+                raise MatterError(400, f"separate: '{value}' is no longer an identifier of its own")
+            kind = e["kind"] if e else kind_of.get(_norm_term(value))
+            # an earlier edit in this request may have moved some of the names or kept them as written
+            group = [a for a in _without(together.get(_norm_term(value), []), *never) if _holder(ents, a) in (None, i)]
+            group += e["aliases"] if e else []
+            own = nl.trivial_key(kind or "", name)
+            if kind is None or own == nl.trivial_key(kind, value) or _norm_term(name) not in map(_norm_term, group):
+                raise MatterError(400, f"separate: '{name}' is not another name of '{value}'")
+            if e is None:                               # both on the list: listed names are never linked by rule
+                e = {"name": value, "kind": kind, "aliases": []}
+                ents.append(e)
+            rest = {_norm_term(a): a for a in reversed(group) if nl.trivial_key(kind, a) != own
+                    and _norm_term(a) != _norm_term(value)}
+            e["aliases"] = list(reversed(rest.values()))
+            moved = {_norm_term(a): a for a in reversed(group) if nl.trivial_key(kind, a) == own
+                     and _norm_term(a) != _norm_term(name)}
+            ents.append({"name": name, "kind": kind, "aliases": list(reversed(moved.values()))})
+            never = _without(never, value, name)
         else:                                           # merge
             t, u = op["term"], op["into"]
             if _norm_term(t) == _norm_term(u):
@@ -2524,7 +2639,7 @@ def apply_ops(ops: list[dict], ents: list[dict], never: list[str], found: list, 
                 kind = kind_of.get(_norm_term(u))
                 if kind is None:
                     raise MatterError(400, f"merge: '{u}' is not an identifier in this review")
-                ents.append({"name": u, "kind": kind, "aliases": []})
+                ents.append({"name": u, "kind": kind, "aliases": [a for a in linked(u) if _norm_term(a) != _norm_term(t)]})
                 ui = len(ents) - 1
             ti = _holder(ents, t)
             if ti == ui:
@@ -2532,11 +2647,13 @@ def apply_ops(ops: list[dict], ents: list[dict], never: list[str], found: list, 
             target = ents[ui]
             carried = []
             if ti is not None and _norm_term(ents[ti]["name"]) == _norm_term(t):
-                carried = list(ents[ti]["aliases"])
+                carried = list(ents[ti]["aliases"]) + linked(t)
                 moved = ents[ti]
                 ents = [e for e in ents if e is not moved]
                 ui = next(j for j, e in enumerate(ents) if e is target)
                 target = ents[ui]
+            elif ti is None:
+                carried = linked(t)
             _strip_alias(ents, t)
             for a in [t] + carried:
                 if not any(_norm_term(x) == _norm_term(a) for x in [target["name"]] + target["aliases"]):
@@ -2625,6 +2742,8 @@ def reapply_review(mid: str, review_id, ops) -> tuple[dict, list[str]]:
                                               _dedupe_found(found), warnings, skipped, prompt, est, items, more,
                                               repaired)
         files["name_labels.local.json"] = labels_text            # the model's labels carry forward unchanged
+        if (d / SUGGESTIONS_FILE).is_file():
+            files[SUGGESTIONS_FILE] = (d / SUGGESTIONS_FILE).read_text(encoding="utf-8")
         rid = _stage_preparation(mid, files, review)
         with lock(mid):
             if not (_folder(mid) / "matter.json").is_file():
@@ -2694,6 +2813,15 @@ def align_rows(original: str, redacted: str, spans: list) -> list[dict]:
     return rows
 
 
+def _separable(names: list, kind: str, value: str) -> list[str]:
+    """The other names redacted as `value` that can be given a placeholder of their own."""
+    out = {nl.trivial_key(kind, value): ""}
+    for n in names:
+        if n[1] == kind and _norm_term(n[2]) == _norm_term(value):
+            out.setdefault(nl.trivial_key(kind, n[0]), n[0])
+    return [a for a in out.values() if a]
+
+
 def review_file(mid: str, fid: str) -> dict:
     rev = _review_or_409(mid)
     meta = next((f for f in rev["files"] if f["id"] == fid), None)
@@ -2714,6 +2842,10 @@ def review_file(mid: str, fid: str) -> dict:
     m = _load(mid)
     listed = {_norm_term(a) for e in m.get("entities", []) for a in [e["name"]] + list(e.get("aliases", []))}
     num = _norm_term(m.get("matter_number") or "")
+    try:
+        names = json.loads((d / "names.local.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        names = []
     marks: dict[str, dict] = {}
     for os_, oe, _rs, _re, ph in spans:
         kind = (redact.PLACEHOLDER.fullmatch(ph) or [None, "OTHER"])[1]
@@ -2722,7 +2854,9 @@ def review_file(mid: str, fid: str) -> dict:
                   else "pattern" if kind in PATTERN_KINDS else "matter_number" if num and canon == num
                   else "list" if canon in listed else "model")
         mk = marks.setdefault(ph, {"placeholder": ph, "canonical": table.get(ph, ""), "kind": kind,
-                                   "source": source, "count": 0, "surfaces": []})
+                                   "source": source, "count": 0, "surfaces": [],
+                                   "separable": _separable(names, kind, table.get(ph, ""))
+                                   if source in ("list", "model") else []})
         mk["count"] += 1
         surface = original[os_:oe]
         if surface not in mk["surfaces"] and len(mk["surfaces"]) < 10:

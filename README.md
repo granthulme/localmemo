@@ -57,7 +57,7 @@ The leading models from Anthropic, OpenAI and Google hold about 1 million tokens
 ## Is your data safe?
 
 - **Placeholders replace identifying details.** Before a private document is mapped, names, amounts and identifiers are replaced on your computer with labelled placeholders such as `[PARTY_1]` and `[AMOUNT_3]`. Savant can still connect the provisions without seeing the private data.
-- **You review before anything is sent.** You check the list of redacted identifiers, and the redacted text, before it goes to Savant.
+- **You review before anything is sent.** You check the list of redacted identifiers, and the redacted text, before it goes to Savant. Names that may be the same person or company are suggested at the top of the list; you decide on each one.
 - **A final check runs before you can approve.** It looks for anything that may still identify someone and redacts it. If something is left, the app opens the document at that place so you can redact it yourself. The redaction already made is kept.
 - **Savant receives only that redacted text**, under a zero data retention policy and a data processing agreement. Every request also asks Savant not to store it.
 - **If Savant has questions, your answers are redacted too.** Savant can stop to ask about missing facts. The questions and your answers go through the same redaction, review and final check, and then Savant goes on from where it stopped. The conversation is kept on your computer, not at Savant.
