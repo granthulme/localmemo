@@ -104,7 +104,7 @@ For the full research narrative, per-question tables, hardware benchmarks and li
 ### Try the demo first (nothing to install but Python)
 
 ```bash
-git clone https://github.com/BrasidasVI/localmemo.git
+git clone https://github.com/granthulme/localmemo.git
 cd localmemo
 python3 app/server.py
 ```
@@ -132,7 +132,7 @@ Open <http://127.0.0.1:8765/> and choose **View demo data**: three worked exampl
 1. **Install Ollama** from <https://ollama.com/download> and start it.
 2. **Clone the repository** (if you have not already):
    ```bash
-   git clone https://github.com/BrasidasVI/localmemo.git
+   git clone https://github.com/granthulme/localmemo.git
    cd localmemo
    ```
 3. **Run the installer:**
