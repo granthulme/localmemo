@@ -7,11 +7,9 @@ import {
   CopyIcon,
   CpuIcon,
   FileCheck2Icon,
-  FileTextIcon,
   FileWarningIcon,
   GlobeIcon,
   LockIcon,
-  ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -41,6 +39,7 @@ import {
   formatRunStamp,
   readerName,
 } from "@/lib/api";
+import { formatMatterEgress } from "@/lib/inspector";
 import type { ItemDetail, OpenSource } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -64,14 +63,26 @@ interface InspectorPanelProps {
   scope?: Scope;
 }
 
-/** What left the computer for a chat over a client matter: one approved redacted map, nothing since. */
-function matterEgressText(e: { outbound_chars: number | null; mapped_at: string | null }): string {
-  const parts = [
-    e.outbound_chars != null ? `${formatNumber(e.outbound_chars)} chars` : "",
-    e.mapped_at ? new Date(e.mapped_at).toLocaleDateString() : "",
-  ].filter(Boolean);
-  return `One approved redacted map sent to Savant${parts.length ? ` (${parts.join(", ")})` : ""}. ` +
-    "Questions and follow-ups: 0 chars sent.";
+/** What left the computer for a chat over a client matter: the approved map, nothing since. */
+function MatterEgressCallout({ egress }: { egress: NonNullable<ItemDetail["egress"]> }) {
+  return (
+    <div className="rounded-lg border border-egress-border bg-egress-subtle/35 p-3 text-xs">
+      <div className="flex items-center gap-1.5 font-medium text-egress">
+        <ArrowUpRightIcon className="size-3.5" />
+        Matter map egress
+      </div>
+      <p className="mt-1.5 text-[11.5px] leading-relaxed text-foreground">{formatMatterEgress(egress)}</p>
+    </div>
+  );
+}
+
+function NumberRow({ label, value, tone }: { label: string; value: string; tone?: string }) {
+  return (
+    <div className="flex justify-between gap-3">
+      <dt className="shrink-0">{label}</dt>
+      <dd className={cn("min-w-0 truncate font-mono tabular-nums", tone ?? "text-foreground")}>{value}</dd>
+    </div>
+  );
 }
 
 export function InspectorPanel({
@@ -90,7 +101,12 @@ export function InspectorPanel({
   scope = "workspace",
 }: InspectorPanelProps) {
   const isSourceOpen = Boolean(sourceKey);
-  const wide = isSourceOpen || view === "memo" || view === "egress";
+  const width =
+    isSourceOpen || view === "memo"
+      ? "w-[440px] xl:w-[500px]"
+      : view === "egress"
+        ? "w-[340px] xl:w-[380px]"
+        : "w-[300px] xl:w-[320px]";
 
   const sourceQuery = useQuery({
     queryKey: ["source", scope, item.doc, sourceKey],
@@ -99,7 +115,7 @@ export function InspectorPanel({
     retry: false,
   });
 
-  // Collect provisions returned by Python across reader follow-ups for the Outputs list
+  // Collect provisions returned by Python across reader follow-ups
   const returnedRefs = Array.from(
     new Set(
       Object.values(item.readers).flatMap((r) =>
@@ -150,7 +166,7 @@ export function InspectorPanel({
     "flex h-full shrink-0 flex-col border-l border-border bg-sidebar",
     // A document scrolls to its lines as it opens: a width still changing would wrap them anew.
     !isSourceOpen && "transition-[width] duration-200",
-    wide ? "w-[440px] xl:w-[500px]" : "w-[300px] xl:w-[320px]"
+    width
   );
   if (sourceKey && scope !== "demo") {
     return (
@@ -226,9 +242,9 @@ export function InspectorPanel({
           >
             {(
               [
-                { id: "overview", label: "Overview" },
+                { id: "overview", label: "Details" },
                 { id: "memo", label: "Memo" },
-                { id: "egress", label: "What left" },
+                { id: "egress", label: "Privacy" },
               ] as const
             ).map((tab) => {
               const active = view === tab.id;
@@ -325,63 +341,9 @@ export function InspectorPanel({
           </div>
         ) : view === "overview" ? (
           <div className="flex flex-col gap-5 p-4 text-xs">
-            {/* Section 1: Privacy / Context (Claude Code "Context" analogue) */}
-            <section className="flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <h3 className="font-medium text-foreground">Privacy boundary</h3>
-                <button
-                  type="button"
-                  onClick={() => onViewChange("egress")}
-                  className="cursor-pointer text-[11px] text-citation hover:underline"
-                >
-                  Full audit
-                </button>
-              </div>
+            {matterEgress && <MatterEgressCallout egress={matterEgress} />}
 
-              {item.doc_chars != null && item.doc_chars > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-local-subtle ring-1 ring-local-border">
-                    <div
-                      className="h-full bg-egress"
-                      style={{ width: `${visualBarPct}%` }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
-                    <span className="text-local">
-                      {(100 - pctNum).toFixed(2)}% local
-                    </span>
-                    <span className="text-egress">
-                      {local ? "0 characters sent" : `${memoPct}% sent`}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex flex-col gap-1 pt-0.5 text-[12px] text-muted-foreground">
-                <div className="flex justify-between gap-2">
-                  <span>Full corpus (local)</span>
-                  <span className="font-mono tabular-nums text-foreground">
-                    {formatNumber(item.doc_chars)} chars
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span>Verified memo</span>
-                  <span className="font-mono tabular-nums text-foreground">
-                    {formatNumber(item.memo.length)} chars
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span>{local ? "Sent off this computer" : "Total sent to evaluation readers"}</span>
-                  <span className={cn("font-mono tabular-nums", local ? "text-local" : "text-egress")}>
-                    {formatNumber(sentTotal)} chars
-                  </span>
-                </div>
-              </div>
-            </section>
-
-            <Separator />
-
-            {/* Section 2: Pipeline (4 stages) */}
+            {/* Pipeline: 3 stages, or 4 for a recorded evaluation */}
             <section className="flex flex-col gap-2.5">
               <h3 className="font-medium text-foreground">Pipeline</h3>
               <div className="flex flex-col gap-2 text-[12px]">
@@ -395,7 +357,7 @@ export function InspectorPanel({
                       </span>
                     </div>
                     <p className="text-[11px] text-muted-foreground">
-                      Savant · {estTokens ? `${formatNumber(estTokens)} tok` : "—"}
+                      Savant · {estTokens ? `~${formatNumber(estTokens)} est. tok` : "—"}
                     </p>
                   </div>
                 </div>
@@ -456,42 +418,10 @@ export function InspectorPanel({
 
             <Separator />
 
-            {/* Section 3: Outputs (Claude Code "Outputs" analogue) */}
-            <section className="flex flex-col gap-1.5">
-              <h3 className="font-medium text-foreground">Outputs</h3>
-              <button
-                type="button"
-                onClick={() => onViewChange("memo")}
-                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
-              >
-                <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate text-foreground">
-                  memo.md
-                </span>
-                <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-                  {formatNumber(item.memo.length)}c
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onViewChange("egress")}
-                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
-              >
-                <ShieldCheckIcon className="size-3.5 shrink-0 text-local" />
-                <span className="min-w-0 flex-1 truncate text-foreground">
-                  what-left-this-computer
-                </span>
-                <span className={cn("font-mono text-[10px] tabular-nums", local ? "text-local" : "text-egress")}>
-                  {local ? "nothing" : `${egressRows.length} calls`}
-                </span>
-              </button>
-
-              {returnedRefs.length > 0 && (
-                <div className="mt-1 flex flex-col gap-1">
-                  <span className="px-2 text-[11px] text-muted-foreground">
-                    Returned provisions
-                  </span>
+            {returnedRefs.length > 0 && (
+              <>
+                <section className="flex flex-col gap-1">
+                  <h3 className="font-medium text-foreground">Returned provisions</h3>
                   {returnedRefs.map((ref) => (
                     <button
                       key={ref}
@@ -505,24 +435,44 @@ export function InspectorPanel({
                       </span>
                     </button>
                   ))}
+                </section>
+
+                <Separator />
+              </>
+            )}
+
+            <section className="flex flex-col gap-2">
+              <h3 className="font-medium text-foreground">Numbers</h3>
+              {!local && item.doc_chars != null && item.doc_chars > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-local-subtle ring-1 ring-local-border">
+                    <div
+                      className="h-full bg-egress"
+                      style={{ width: `${visualBarPct}%` }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                    <span className="text-local">
+                      {(100 - pctNum).toFixed(2)}% local
+                    </span>
+                    <span className="text-egress">{memoPct}% sent</span>
+                  </div>
                 </div>
               )}
-            </section>
-
-            <Separator />
-
-            {/* Section 4: Environment */}
-            <section className="flex flex-col gap-1.5 text-[11.5px] text-muted-foreground">
-              <h3 className="text-xs font-medium text-foreground">Environment</h3>
-              <div className="flex items-center gap-1.5">
-                <LockIcon className="size-3 text-local" />
-                <span className="truncate font-mono">
-                  127.0.0.1 · {formatModelName(item.model)}
-                </span>
-              </div>
-              <span className="truncate font-mono text-[11px]">
-                {formatRunStamp(item.run)}
-              </span>
+              <dl className="flex flex-col gap-1 text-[12px] text-muted-foreground">
+                <NumberRow label="Source corpus" value={`${formatNumber(item.doc_chars)} chars`} />
+                <NumberRow
+                  label="Verified memo"
+                  value={`${formatNumber(item.memo.length)} chars${memoPct ? ` (${memoPct}%)` : ""}`}
+                />
+                <NumberRow
+                  label={local ? "Sent in this chat" : "Sent to readers"}
+                  value={`${formatNumber(sentTotal)} chars`}
+                  tone={local ? "text-local" : "text-egress"}
+                />
+                <NumberRow label="Model" value={formatModelName(item.model)} />
+                <NumberRow label="Run" value={formatRunStamp(item.run)} />
+              </dl>
             </section>
           </div>
         ) : view === "memo" ? (
@@ -545,8 +495,10 @@ export function InspectorPanel({
         ) : (
           /* Egress Audit View */
           <div className="flex flex-col gap-4 p-4 text-xs">
-            {/* Proportion bar */}
-            {item.doc_chars != null && item.doc_chars > 0 && (
+            {local && matterEgress && <MatterEgressCallout egress={matterEgress} />}
+
+            {/* Proportion bar: only when this item itself sent something */}
+            {!local && item.doc_chars != null && item.doc_chars > 0 && (
               <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-foreground">
@@ -564,9 +516,7 @@ export function InspectorPanel({
                 </div>
                 <div className="flex justify-between font-mono text-[10.5px] tabular-nums">
                   <span className="text-egress">
-                    {local
-                      ? "Sent: 0"
-                      : `Memo: ${formatNumber(item.memo.length)} (${memoPct}%)`}
+                    Memo: {formatNumber(item.memo.length)} ({memoPct}%)
                   </span>
                   <span className="text-local">
                     Corpus: {formatNumber(item.doc_chars)}
@@ -598,26 +548,12 @@ export function InspectorPanel({
               </div>
 
               {local ? (
-                <div className="rounded-lg border border-border bg-card p-3">
-                  <div className="flex items-center gap-1.5 font-medium text-foreground">
-                    <ArrowUpRightIcon className="size-3.5" />
-                    {matterEgress ? "Sent off this computer by this chat: nothing" : "Sent off this computer: nothing"}
-                  </div>
-                  <ul className="mt-1.5 flex list-disc flex-col gap-1 pl-4 text-[11.5px] leading-relaxed text-foreground">
-                    <li>
-                      0 characters sent — nothing left this computer. The local
-                      model wrote the memo and answers your follow-ups here.
-                    </li>
-                    {matterEgress ? (
-                      <li>{matterEgressText(matterEgress)}</li>
-                    ) : (
-                      <li>
-                        The map was built once, by Savant, from the public document,
-                        before you asked. Your question was not sent.
-                      </li>
-                    )}
-                  </ul>
-                </div>
+                !matterEgress && (
+                  <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+                    The map was built once, by Savant, from the public document,
+                    before you asked. Your question was not sent.
+                  </p>
+                )
               ) : (
               <div className="rounded-lg border border-egress-border bg-egress-subtle/35 p-3">
                 <div className="flex items-center gap-1.5 font-medium text-egress">
@@ -642,6 +578,14 @@ export function InspectorPanel({
             </div>
 
             {/* Transmission ledger */}
+            {local && egressRows.length === 0 ? (
+              <p className="flex items-center gap-1.5 font-medium text-local">
+                <LockIcon className="size-3.5 shrink-0" />
+                {matterEgress
+                  ? "0 characters sent by this chat."
+                  : "0 characters sent — nothing left this computer."}
+              </p>
+            ) : (
             <div className="overflow-hidden rounded-lg border border-border bg-card">
               <div className="flex items-center justify-between border-b border-border px-3 py-2">
                 <span className="font-medium text-foreground">
@@ -686,15 +630,14 @@ export function InspectorPanel({
                         colSpan={4}
                         className="py-4 text-center text-xs text-muted-foreground"
                       >
-                        {local
-                          ? "0 characters sent — nothing left this computer."
-                          : "No reader rounds recorded."}
+                        No reader rounds recorded.
                       </TableCell>
                     </TableRow>
                   )}
                 </TableBody>
               </Table>
             </div>
+            )}
           </div>
         )}
       </ScrollArea>

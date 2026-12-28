@@ -52,8 +52,8 @@ export function LaunchScreen({ onWorkspace, onDemo, onSetup }: LaunchScreenProps
             <BookOpenIcon className="size-5 text-citation" />
             <span className="text-sm font-semibold">View demo data</span>
             <span className="text-xs text-muted-foreground">
-              Three worked examples on public law: memos, evaluation reader
-              rounds and sources. Read-only, and needs no setup.
+              Eighteen public-law questions with each reader&apos;s answer, its
+              grade, and the answer key. Read-only, and needs no setup.
             </span>
           </button>
         </div>

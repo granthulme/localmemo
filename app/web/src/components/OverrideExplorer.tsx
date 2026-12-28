@@ -21,6 +21,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { formatNumber } from "@/lib/api";
 import {
   GROUPS,
@@ -48,6 +55,12 @@ const GROUP_DOT: Record<OverrideGroup, string> = {
   delay: "bg-sky-500",
   other: "bg-muted-foreground",
 };
+
+const SORTS = {
+  order: "Sort: document order",
+  kind: "Sort: kind of change",
+};
+type Sort = keyof typeof SORTS;
 
 const REASONS: Record<ContextReason, string> = {
   no_offset: "This quote's position was not recorded in the map.",
@@ -202,7 +215,18 @@ function Card({
   return (
     <article className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
       <div className="flex items-start justify-between gap-3">
-        <h3 className="text-sm font-semibold text-foreground">{pair.topic ?? "Untitled entry"}</h3>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 className="text-sm font-semibold text-foreground">{pair.topic ?? "Untitled entry"}</h3>
+          <Badge variant="outline" className={cn("gap-1.5 text-[11px] font-semibold", GROUP_STYLE[pair.group])}>
+            <span className={cn("size-1.5 rounded-sm", GROUP_DOT[pair.group])} />
+            {kindLabel(pair)}
+          </Badge>
+          {pair.silent && (
+            <Badge variant="outline" className="border-egress-border text-[11px] text-egress">
+              Silent
+            </Badge>
+          )}
+        </div>
         <span
           className={cn(
             "flex shrink-0 items-center gap-1 font-mono text-[11px]",
@@ -211,40 +235,34 @@ function Card({
         >
           {pair.verified ? (
             <>
-              <CheckCircle2Icon className="size-3" /> both quotes found
+              <CheckCircle2Icon className="size-3" /> Quotes found
             </>
           ) : (
             <>
-              <AlertTriangleIcon className="size-3" /> quote not confirmed
+              <AlertTriangleIcon className="size-3" /> Quote not confirmed
             </>
           )}
         </span>
       </div>
       <div className="flex flex-col items-stretch gap-3 md:flex-row">
-        <ProvisionBox title="Affected provision" side={pair.rule} isPublic={isPublic} />
-        <div className="flex shrink-0 flex-row items-center justify-center gap-2 md:w-36 md:flex-col">
-          <span className="text-[11px] text-muted-foreground">is changed by</span>
-          <Badge variant="outline" className={cn("gap-1.5 text-[11px] font-semibold", GROUP_STYLE[pair.group])}>
-            <span className={cn("size-1.5 rounded-sm", GROUP_DOT[pair.group])} />
-            {kindLabel(pair)}
-          </Badge>
-          <ArrowRightIcon className={cn("size-4 rotate-90 md:rotate-0", GROUP_STYLE[pair.group].split(" ")[1])} />
+        <ProvisionBox title="Affected" side={pair.rule} isPublic={isPublic} />
+        <div className="flex shrink-0 items-center justify-center md:w-7">
+          <ArrowRightIcon
+            aria-hidden="true"
+            className={cn("size-4 rotate-90 md:rotate-0", GROUP_STYLE[pair.group].split(" ")[1])}
+          />
         </div>
         <ProvisionBox
-          title="Overriding provision"
+          title="Changed by"
           side={pair.mod}
           isPublic={isPublic}
           accent={GROUP_STYLE[pair.group].split(" ")[0]}
         />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        {pair.silent ? (
-          <Badge variant="outline" className="border-egress-border text-[11px] text-egress">
-            Silent: does not name the rule
-          </Badge>
-        ) : (
-          <span className="text-[11px] text-muted-foreground">Cites the rule it changes</span>
-        )}
+        <span className="text-[11px] text-muted-foreground">
+          {pair.silent ? "Does not name the rule" : "Cites the rule it changes"}
+        </span>
         <Button type="button" variant="ghost" size="xs" onClick={onToggle} aria-expanded={open}>
           {open ? "Hide quotes" : "View quotes"}
           <ArrowRightIcon data-icon="inline-end" className={open ? "rotate-90" : ""} />
@@ -252,11 +270,23 @@ function Card({
       </div>
       {open && (
         <div className="flex flex-col gap-3 border-t border-border/60 pt-3 md:flex-row">
-          <QuoteBlock title="Affected provision" side={pair.rule} isPublic={isPublic} onSource={() => onSource("rule")} />
-          <QuoteBlock title="Overriding provision" side={pair.mod} isPublic={isPublic} onSource={() => onSource("mod")} />
+          <QuoteBlock title="Affected" side={pair.rule} isPublic={isPublic} onSource={() => onSource("rule")} />
+          <QuoteBlock title="Changed by" side={pair.mod} isPublic={isPublic} onSource={() => onSource("mod")} />
         </div>
       )}
     </article>
+  );
+}
+
+function Stat({ label, value, detail }: { label: string; value: string; detail?: string }) {
+  return (
+    <div>
+      <dt className="text-[11px] text-muted-foreground">{label}</dt>
+      <dd className="font-serif text-lg leading-tight text-foreground">
+        {value}
+        {detail && <span className="ml-1 font-sans text-[11px] text-muted-foreground">{detail}</span>}
+      </dd>
+    </div>
   );
 }
 
@@ -330,7 +360,7 @@ export function OverrideExplorer({ matter, onBack }: { matter: Matter; onBack: (
   const [foundOnly, setFoundOnly] = React.useState(false);
   const [group, setGroup] = React.useState<OverrideGroup | null>(null);
   const [search, setSearch] = React.useState("");
-  const [sort, setSort] = React.useState<"order" | "kind">("order");
+  const [sort, setSort] = React.useState<Sort>("order");
   const [shown, setShown] = React.useState(PAGE);
   const [open, setOpen] = React.useState<Set<string>>(new Set());
   const [source, setSource] = React.useState<{ pair: Pair; side: "rule" | "mod" } | null>(null);
@@ -393,13 +423,35 @@ export function OverrideExplorer({ matter, onBack }: { matter: Matter; onBack: (
         >
           <ArrowLeftIcon className="size-3.5" /> Back to {matter.name}
         </button>
-        <div className="flex flex-col gap-1.5">
-          <h2 className="font-serif text-2xl font-medium tracking-tight text-foreground">Override Explorer</h2>
-          <p className="max-w-[720px] text-xs leading-relaxed text-muted-foreground">
-            Savant read the whole of {data?.title ?? matter.name} in one request and recorded the later
-            provisions that change earlier ones. Each card shows both provisions and where to find their quotes, so
-            you can check them against the source yourself.
-          </p>
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <h2 className="font-serif text-2xl font-medium tracking-tight text-foreground">Override Explorer</h2>
+            <p className="max-w-[720px] text-xs leading-relaxed text-muted-foreground">
+              Savant read the whole of {data?.title ?? matter.name} in one request and recorded the later
+              provisions that change earlier ones. Each card shows both provisions and where to find their quotes, so
+              you can check them against the source yourself.
+            </p>
+          </div>
+          {data && (
+            <dl className="flex shrink-0 flex-wrap gap-x-5 gap-y-2 rounded-xl border border-border bg-card px-4 py-2.5">
+              <Stat label="Entries" value={formatNumber(data.stats.entries)} />
+              <Stat
+                label="Silent changes"
+                value={formatNumber(data.stats.silent)}
+                detail={`of ${formatNumber(data.stats.modifiers)}`}
+              />
+              <Stat
+                label="Quotes found"
+                value={
+                  data.stats.modifiers
+                    ? `${Math.round((100 * data.stats.verifiedPairs) / data.stats.modifiers)}%`
+                    : "–"
+                }
+                detail={`(${formatNumber(data.stats.verifiedPairs)})`}
+              />
+              {data.model && <Stat label="Map built by" value={data.model} />}
+            </dl>
+          )}
         </div>
 
         {q.isLoading && (
@@ -421,23 +473,6 @@ export function OverrideExplorer({ matter, onBack }: { matter: Matter; onBack: (
                 This map is out of date: the files or the redaction list changed. Re-map to refresh it.
               </div>
             )}
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              {[
-                [formatNumber(data.stats.entries), "Mapped entries"],
-                [formatNumber(data.stats.silent), `Silent changes of ${formatNumber(data.stats.modifiers)}`],
-                [
-                  data.stats.modifiers ? `${Math.round((100 * data.stats.verifiedPairs) / data.stats.modifiers)}%` : "–",
-                  `Quotes found in the source (${formatNumber(data.stats.verifiedPairs)})`,
-                ],
-                [data.model ?? "–", "Map built by"],
-              ].map(([n, l]) => (
-                <div key={l} className="rounded-xl border border-border bg-card px-4 py-3">
-                  <p className="truncate font-serif text-2xl">{n}</p>
-                  <p className="text-[11px] text-muted-foreground">{l}</p>
-                </div>
-              ))}
-            </div>
-
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 {GROUPS.map((g) => (
@@ -470,15 +505,18 @@ export function OverrideExplorer({ matter, onBack }: { matter: Matter; onBack: (
                     className="h-8 pl-8 text-xs"
                   />
                 </div>
-                <select
-                  value={sort}
-                  onChange={(e) => setSort(e.target.value as "order" | "kind")}
-                  aria-label="Sort"
-                  className="h-8 rounded-md border border-input bg-transparent px-2 text-xs"
-                >
-                  <option value="order">Sort: document order</option>
-                  <option value="kind">Sort: kind of change</option>
-                </select>
+                <Select value={sort} onValueChange={(v) => v && setSort(v as Sort)}>
+                  <SelectTrigger aria-label="Sort" className="w-48 text-xs">
+                    <SelectValue>{(v: Sort) => SORTS[v]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(SORTS).map(([value, label]) => (
+                      <SelectItem key={value} value={value} className="text-xs">
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 

@@ -15,6 +15,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { isMatterDoc, itemDocName } from "@/lib/api";
+import type { Scope } from "@/lib/hash-route";
 import type { Matter } from "@/lib/matters";
 import type { ItemDetail } from "@/lib/types";
 
@@ -30,6 +31,10 @@ interface ChatHeaderProps {
   /** Characters that left this computer for this item (0 for your own chats). */
   sentTotal: number;
   onOpenEgress: () => void;
+  scope: Scope;
+  /** This copy has the demo bundle. */
+  demoAvailable: boolean;
+  onViewDemo: () => void;
 }
 
 export function ChatHeader({
@@ -43,7 +48,25 @@ export function ChatHeader({
   memoPct,
   sentTotal,
   onOpenEgress,
+  scope,
+  demoAvailable,
+  onViewDemo,
 }: ChatHeaderProps) {
+  // A matter chat sent nothing itself, but its map was sent: never say "nothing left" for one.
+  const matterChat = item?.egress?.kind === "matter";
+  const [pill, pillHint] =
+    sentTotal > 0
+      ? [
+          memoPct ? `Memo sent (${memoPct}%)` : "Memo sent",
+          "Inspect what stayed local vs. what was sent",
+        ]
+      : matterChat
+        ? [
+            "0 sent by this chat",
+            "0 characters sent by this chat. Inspect matter map egress and what stayed local",
+          ]
+        : ["Local only · 0 sent", "Nothing left this computer. Inspect what stayed local"];
+
   const handleCopyLink = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -96,6 +119,7 @@ export function ChatHeader({
             ) : (
               <BookOpenIcon className="size-4 shrink-0 text-muted-foreground" />
             )}
+            <span className="shrink-0 text-sm text-muted-foreground">Matters /</span>
             <span className="truncate text-sm font-medium text-foreground">
               {activeMatter.name}
             </span>
@@ -115,6 +139,9 @@ export function ChatHeader({
             <span className="truncate text-sm font-medium text-foreground">
               {itemDocName(item)}
             </span>
+            <span className="shrink-0 text-sm text-muted-foreground">
+              / {item.kind === "chat" ? "Research memo" : "Evaluation"}
+            </span>
           </div>
         ) : (
           <span className="px-1 text-sm font-medium text-muted-foreground">
@@ -124,7 +151,19 @@ export function ChatHeader({
       </div>
 
       {/* Right: Privacy quick pill + copy link + inspector toggle */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1.5">
+        {activeView === "ask" && scope === "workspace" && demoAvailable && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onViewDemo}
+            className="text-xs text-muted-foreground hover:text-foreground"
+          >
+            <BookOpenIcon data-icon="inline-start" />
+            Demo examples
+          </Button>
+        )}
         {activeView === "replay" && item && (
           <>
             <Tooltip>
@@ -139,18 +178,10 @@ export function ChatHeader({
               >
                 <ShieldCheckIcon className="size-3.5" />
                 <span className="font-mono tabular-nums">
-                  {sentTotal === 0
-                    ? "0 characters sent"
-                    : memoPct
-                      ? `Memo sent to readers (${memoPct}% of the document)`
-                      : "Memo sent to readers"}
+                  {pill}
                 </span>
               </TooltipTrigger>
-              <TooltipContent side="bottom">
-                {sentTotal === 0
-                  ? "Nothing left this computer. Inspect what stayed local"
-                  : "Inspect what stayed local vs. what was sent"}
-              </TooltipContent>
+              <TooltipContent side="bottom">{pillHint}</TooltipContent>
             </Tooltip>
 
             <Tooltip>

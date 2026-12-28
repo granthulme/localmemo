@@ -13,6 +13,8 @@ export interface RunItemSummary {
   /** Demo items only: the worked example's title and one-line summary. */
   title?: string;
   summary?: string;
+  /** Demo items only, filled in by the client: each reader's grade. */
+  grades?: { label: string; grade: "pass" | "partial" | "fail" | null }[];
 }
 
 export interface RunGroup {

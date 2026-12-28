@@ -27,15 +27,15 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
-  docShortName,
   formatDuration,
   formatModelName,
   formatNumber,
+  isMatterDoc,
   readerName,
   startFollowUp,
 } from "@/lib/api";
 import { CitationButton, linkCitationsInText } from "@/lib/citations";
-import { buildCopyText } from "@/lib/copyText";
+import { buildCopyText, plainLinks } from "@/lib/copyText";
 import type { ItemDetail, JobEvent, OpenSource, ReaderId, ReaderRound } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -135,15 +135,6 @@ function useFollowUp(item: ItemDetail | undefined, onRefresh?: () => void) {
   );
 
   return { running, pending, lines, send };
-}
-
-function OverridesButton({ onClick }: { onClick: () => void }) {
-  return (
-    <Button type="button" variant="outline" size="sm" onClick={onClick} className="w-fit">
-      <ScaleIcon data-icon="inline-start" />
-      See all recorded overrides
-    </Button>
-  );
 }
 
 export function ChatThread({
@@ -277,9 +268,6 @@ export function ChatThread({
                 </button>
               )}
             </div>
-            <span className="px-1 text-[11px] text-muted-foreground">
-              {item.doc_title || docShortName(item.doc)}
-            </span>
           </div>
 
           {/* Inline Local Research Trace (Claude Code activity trace style) */}
@@ -290,13 +278,14 @@ export function ChatThread({
               className="group flex w-fit max-w-full cursor-pointer items-center gap-2 rounded-lg py-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
             >
               <LockIcon className="size-3.5 shrink-0 text-local" />
-              <span className="truncate">
-                Built verified memo locally ({formatModelName(item.model)} ·{" "}
-                {formatNumber(u.units)} passages · {formatDuration(b.seconds)}) ·{" "}
+              <span className="min-w-0">
+                Read {formatNumber(u.units)} passages locally with {formatModelName(item.model)}
                 {local ? (
-                  <span className="font-mono text-local">0 characters sent — nothing left this computer</span>
+                  <> · quotes verified ({formatDuration(b.seconds)})</>
                 ) : (
                   <>
+                    {" "}
+                    ({formatDuration(b.seconds)}) ·{" "}
                     <span className="font-mono text-egress">{formatNumber(sentTotal)} chars</span> sent to
                     evaluation readers
                   </>
@@ -320,7 +309,10 @@ export function ChatThread({
                     </span>
                     <span className="text-muted-foreground">
                       {" "}
-                      — {estTokens ? `${formatNumber(estTokens)} tokens` : "full statute"} indexed for silent overrides &amp; links (public law)
+                      —{" "}
+                      {isMatterDoc(item.doc)
+                        ? `${estTokens ? `~${formatNumber(estTokens)} est. tok` : "full matter"} mapped by Savant (client matter)`
+                        : `${estTokens ? `~${formatNumber(estTokens)} est. tok` : "full statute"} indexed for silent overrides & links (public law)`}
                     </span>
                   </div>
                 </div>
@@ -385,20 +377,28 @@ export function ChatThread({
           {/* Your chat: the memo, then each follow-up the local model answered */}
           {isChat && (
             <article className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                <div className="flex items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className="flex size-5 items-center justify-center rounded-full border border-border bg-card font-serif text-[11px] font-semibold text-foreground"
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-medium text-foreground">Research memo</h3>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => copy(plainLinks(item.memo), "Research memo")}
+                    className="text-muted-foreground hover:text-foreground"
                   >
-                    §
-                  </span>
-                  <span className="font-medium text-foreground">Research memo</span>
-                  <span>· {formatModelName(item.model)} on this computer</span>
+                    <CopyIcon data-icon="inline-start" />
+                    Copy memo
+                  </Button>
+                  {onOpenOverrides && (
+                    <Button type="button" variant="outline" size="xs" onClick={onOpenOverrides}>
+                      <ScaleIcon data-icon="inline-start" />
+                      Explore overrides
+                    </Button>
+                  )}
                 </div>
               </div>
               <LegalMarkdown content={item.memo} doc={item.doc} mapHash={item.map_hash} onOpenSource={onOpenSource} />
-              {isChat && onOpenOverrides && <OverridesButton onClick={onOpenOverrides} />}
             </article>
           )}
 
@@ -427,7 +427,6 @@ export function ChatThread({
                         : formatModelName(item.model)}
                   </div>
                   <LegalMarkdown content={f.section_md} doc={item.doc} mapHash={f.map_hash} onOpenSource={onOpenSource} />
-                  {f.kind === "research" && onOpenOverrides && <OverridesButton onClick={onOpenOverrides} />}
                 </article>
               </React.Fragment>
             ))}
@@ -469,9 +468,6 @@ export function ChatThread({
                 <CopyIcon data-icon="inline-start" />
                 Copy question + memo
               </Button>
-              <span className="text-[11px] text-muted-foreground">
-                for a second opinion in any chat app you choose
-              </span>
             </div>
           )}
 

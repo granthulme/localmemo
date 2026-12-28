@@ -29,6 +29,7 @@ import type {
   RunGroup,
   RunItemSummary,
 } from "@/lib/types";
+import { shortRunDate } from "@/lib/recents";
 import { activeModel, hasModel } from "@/lib/setupRows";
 import { cn } from "@/lib/utils";
 
@@ -54,6 +55,8 @@ interface ChatSidebarProps {
   onSelectMatter: (matter: Matter) => void;
   matterActions: MatterActions;
   onSelectItem: (item: RunItemSummary) => void;
+  /** The name to show for an item's document or matter. */
+  resolveDocName: (doc: string | undefined) => string;
   onCollapse: () => void;
 }
 
@@ -86,6 +89,7 @@ export function ChatSidebar({
   onSelectMatter,
   matterActions,
   onSelectItem,
+  resolveDocName,
   onCollapse,
 }: ChatSidebarProps) {
   const [query, setQuery] = React.useState("");
@@ -307,15 +311,23 @@ export function ChatSidebar({
                     aria-current={isActive ? "true" : undefined}
                     title={it.question}
                     className={cn(
-                      "flex h-8 w-full cursor-pointer items-center rounded-lg px-2.5 text-left text-[13px] transition-colors",
+                      "flex w-full cursor-pointer rounded-lg px-2.5 text-left text-[13px] transition-colors",
+                      scope === "demo" ? "h-8 items-center" : "flex-col py-1.5",
                       isActive
                         ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
                         : "text-sidebar-foreground/85 hover:bg-sidebar-accent/55 hover:text-sidebar-accent-foreground"
                     )}
                   >
-                    <span className="min-w-0 flex-1 truncate">
-                      {scope === "demo" && it.title ? it.title : chatTitle(it.question)}
-                    </span>
+                    {scope === "demo" ? (
+                      <span className="min-w-0 flex-1 truncate">{it.title || chatTitle(it.question)}</span>
+                    ) : (
+                      <>
+                        <span className="w-full truncate">{chatTitle(it.question)}</span>
+                        <span className="w-full truncate text-[11px] font-normal text-sidebar-foreground/55">
+                          {resolveDocName(it.doc)} · {shortRunDate(it.run)}
+                        </span>
+                      </>
+                    )}
                   </button>
                 );
               })
@@ -340,7 +352,7 @@ export function ChatSidebar({
             />
             <span className="flex items-center gap-1 truncate font-mono text-[11px]">
               <LockIcon className="size-3 shrink-0 text-local" />
-              127.0.0.1 · Local
+              {localReady ? "Ready · Local" : "Local · Setup needed"}
             </span>
           </TooltipTrigger>
           <TooltipContent side="top" align="start">
