@@ -1,10 +1,12 @@
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import screensquire from "screensquire/vite";
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  // ScreenSquire: AI chat box over the page, dev server only
+  plugins: [react(), tailwindcss(), screensquire({ agent: "claude" })],
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),

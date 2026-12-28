@@ -169,11 +169,13 @@ def start(model, doc, doc_handle: str, question: str, folder: Path, qid: str, mo
           log=lambda s: None, extra: dict | None = None) -> str:
     """Build the first memo and write the chat's files. Returns the memo. `extra` is kept in
     question.json (a client matter's title and map record, so the chat outlives the matter)."""
+    mp._check_cancel(model)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "question.json").write_text(json.dumps(
         {**(extra or {}), "id": qid, "doc": doc_handle, "question": question, "model": model_name,
          "created": _now(), "set": "live", **_map_hash(doc)}), encoding="utf-8")
     memo, state = research.answer(model, doc, question, log=log)
+    mp._check_cancel(model)      # the commit point: a cancel after this comes too late, and the memo is kept
     (folder / "memo.md").write_text(memo, encoding="utf-8")
     nodes = sorted({f["node"] for f in state["forms"]})
     save_state(folder, {"version": STATE_VERSION, "index_version": _index_version(doc), "doc": doc_handle, "question": question,
@@ -224,6 +226,7 @@ def followup(model, doc, folder: Path, message: str, log=lambda s: None) -> dict
     st["forms"] = _merge_forms(st["forms"], new_forms)
     st["sections"].append({"n": n, "kind": kind, "question": message, "build": build,
                            "nodes": sorted({f["node"] for f in new_forms})})
+    mp._check_cancel(model)      # the commit point: until here none of the chat's files has changed
     save_state(folder, st)
     with (folder / "memo.md").open("a", encoding="utf-8") as fh:
         fh.write("\n\n" + section_md)
