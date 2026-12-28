@@ -49,9 +49,17 @@ function StatusDot({ matter }: { matter: Matter }) {
             ? ["Mapping with Savant…", "size-1.5 animate-pulse bg-egress"]
             : s === "failed"
               ? ["Mapping failed — open the matter to retry", "size-1.5 bg-destructive"]
-              : asks > 0
-                ? [`Savant has ${asks} question${asks === 1 ? "" : "s"} for you`, "size-1.5 bg-local"]
-                : ["", ""];
+              : ["", ""];
+  if (!title && asks > 0) {
+    return (
+      <span
+        title={`Savant has ${asks} question${asks === 1 ? "" : "s"} for you`}
+        className="min-w-4 shrink-0 rounded-full border border-egress-border bg-egress-subtle px-1 text-center font-mono text-[10px] leading-4 text-egress"
+      >
+        {asks}
+      </span>
+    );
+  }
   return title ? <span title={title} className={cn("shrink-0 rounded-full", look)} /> : null;
 }
 

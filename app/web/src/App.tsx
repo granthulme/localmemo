@@ -19,7 +19,7 @@ import { MatterDialog } from "@/components/MatterDialog";
 import { SettingsView } from "@/components/SettingsView";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { fetchDemoAnswers, fetchEnv, fetchItem, fetchRuns } from "@/lib/api";
+import { DOC_SHORT_NAMES, fetchDemoAnswers, fetchEnv, fetchItem, fetchRuns } from "@/lib/api";
 import {
   buildHash,
   parseHash,
@@ -29,6 +29,8 @@ import {
 } from "@/lib/hash-route";
 import { pinnedFirst, reportUploads, useMattersStore, type Matter } from "@/lib/matters";
 import { matterHandle } from "@/lib/askTarget";
+import { inspectorTab } from "@/lib/inspector";
+import { dedupeRecentItems, makeDocNameResolver } from "@/lib/recents";
 import { useLocalSettings } from "@/lib/settings";
 import type { OpenSource, ReaderId, RunItemSummary } from "@/lib/types";
 
@@ -143,6 +145,7 @@ export function App() {
           summary: Object.values(q.readers)
             .map((r) => `${r.label}: ${r.grade ?? "-"}`)
             .join(" · "),
+          grades: Object.values(q.readers).map((r) => ({ label: r.label, grade: r.grade })),
         })),
       },
     ],
@@ -426,14 +429,7 @@ export function App() {
       setInspectorOpen(true);
       updateRoute((prev) => ({
         ...prev,
-        tab:
-          nextView === "memo"
-            ? "memo"
-            : nextView === "egress"
-              ? "sent"
-              : activeReader
-                ? `reader:${activeReader}`
-                : prev.tab,
+        tab: inspectorTab(nextView, activeReader),
       }));
     },
     [activeReader, updateRoute]
@@ -525,7 +521,8 @@ export function App() {
     },
   };
 
-  const sampleItems = React.useMemo(() => allItems.slice(0, 3), [allItems]);
+  const sampleItems = React.useMemo(() => dedupeRecentItems(allItems, 3), [allItems]);
+  const resolveDocName = React.useMemo(() => makeDocNameResolver(allMatters, DOC_SHORT_NAMES), [allMatters]);
 
   const viewingMatter = React.useMemo(
     () => allMatters.find((m) => m.id === viewingMatterId) ?? null,
@@ -535,7 +532,7 @@ export function App() {
   const relatedMatterItems = React.useMemo(() => {
     if (!viewingMatter) return [];
     const handle = matterHandle(viewingMatter);
-    return allItems.filter((it) => it.doc === handle).slice(0, 8);
+    return allItems.filter((it) => it.doc === handle);
   }, [viewingMatter, allItems]);
 
   const item = itemQuery.data;
@@ -621,6 +618,7 @@ export function App() {
             onSelectMatter={handleSelectMatter}
             matterActions={matterActions}
             onSelectItem={handleSelectItem}
+            resolveDocName={resolveDocName}
             onCollapse={() => setSidebarOpen(false)}
           />
         )}
@@ -649,6 +647,9 @@ export function App() {
             memoPct={memoPct}
             sentTotal={sentTotal}
             onOpenEgress={() => handleInspectorViewChange("egress")}
+            scope={scope}
+            demoAvailable={demoAvailable}
+            onViewDemo={() => switchScope("demo")}
           />
 
           {activeView === "settings" ? (
@@ -724,6 +725,7 @@ export function App() {
               onSelectMatterId={setComposerMatterId}
               onOpenNewMatter={handleOpenNewMatter}
               sampleItems={sampleItems}
+              resolveDocName={resolveDocName}
               onSelectSample={handleSelectItem}
               onJobDone={handleJobDone}
               onOpenSetup={handleOpenSettings}

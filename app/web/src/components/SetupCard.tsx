@@ -7,10 +7,12 @@ import {
   DownloadIcon,
   KeyRoundIcon,
   Loader2Icon,
+  MicIcon,
   WrenchIcon,
   XCircleIcon,
 } from "lucide-react";
 import { toast } from "sonner";
+import { OcrRow } from "@/components/OcrCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,7 +23,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { removeSavantKey, saveSavantKey, startPull } from "@/lib/api";
+import { useDictationStatus } from "@/hooks/useDictationStatus";
+import { removeSavantKey,saveSavantKey, startPull } from "@/lib/api";
 import { activeModel, hasModel, liveReady, setupRows } from "@/lib/setupRows";
 import type { RowState } from "@/lib/setupRows";
 import type { EnvironmentInfo, JobEvent } from "@/lib/types";
@@ -186,14 +189,53 @@ function SavantKeyEditor({ saved }: { saved: boolean }) {
   );
 }
 
-/** The setup checklist: Ollama, the local model, the documents and the optional Savant key. */
-export function SetupCard({ env, picked }: { env: EnvironmentInfo; picked: string }) {
-  const rows = setupRows(env, picked);
-  const ready = liveReady(env, picked);
-  const model = activeModel(env, picked);
-  const { pull, start } = usePull(env.active_pull_job);
-  const running = env.ollama === "running";
-  const other = PULLABLE.find((m) => m !== model && !hasModel(env.local_models, m));
+function DictationRow({ demo }: { demo: boolean }) {
+  const d = useDictationStatus();
+  const ready = !demo && d.state === "ready";
+  const label =
+    d.state === "ready"
+      ? `Ready (${d.model})`
+      : d.state === "loading"
+        ? "Loading…"
+        : d.state === "off"
+          ? "Turned off"
+          : d.state === "unavailable"
+            ? "Unavailable"
+            : "Checking…";
+  return (
+    <div className="flex items-start gap-2 text-xs">
+      <MicIcon className={cn("size-4 shrink-0", ready ? "text-local" : "text-muted-foreground")} />
+      <div className="min-w-0 flex-1">
+        <div className="font-medium text-foreground">Dictation</div>
+        <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+          {demo
+            ? "Dictation is off in the demo. See the README to set it up for your workspace."
+            : "Transcribed locally; audio is not saved"}
+        </p>
+        {!demo && d.state === "unavailable" && (
+          <p className="text-[11.5px] leading-relaxed text-muted-foreground">{d.reason}</p>
+        )}
+      </div>
+      {!demo && (
+        <Badge
+          variant="outline"
+          className={cn(
+            "font-mono text-[10px]",
+            ready ? "border-local-border bg-local-subtle text-local" : "text-muted-foreground"
+          )}
+        >
+          {label}
+        </Badge>
+      )}
+    </div>
+  );
+}
+
+/** System & input: the setup checklist, OCR and dictation. OCR and dictation have their own status, so they
+ * show even when /api/env does not load. */
+export function SetupCard({ env, picked, demo }: { env?: EnvironmentInfo; picked: string; demo: boolean }) {
+  const checklist = !demo && env ? env : null;
+  const ready = checklist ? liveReady(checklist, picked) : null;
 
   return (
     <Card className="border-border bg-card shadow-2xs">
@@ -201,29 +243,53 @@ export function SetupCard({ env, picked }: { env: EnvironmentInfo; picked: strin
         <div className="flex items-center justify-between gap-2">
           <CardTitle className="flex items-center gap-2 text-sm font-semibold">
             <WrenchIcon className="size-4 text-local" />
-            Setup
+            System &amp; input
           </CardTitle>
-          <Badge
-            variant="outline"
-            className={cn(
-              "font-mono text-[10px]",
-              ready ? "border-local-border bg-local-subtle text-local" : "text-muted-foreground"
-            )}
-          >
-            {ready ? "Ready for live research" : "Needs setup"}
-          </Badge>
+          {ready !== null && (
+            <Badge
+              variant="outline"
+              className={cn(
+                "font-mono text-[10px]",
+                ready ? "border-local-border bg-local-subtle text-local" : "text-muted-foreground"
+              )}
+            >
+              {ready ? "Ready" : "Needs setup"}
+            </Badge>
+          )}
         </div>
-        <CardDescription className="text-xs">
-          Live research runs on this computer. You can also run{" "}
-          <span className="font-mono">python3 install.py</span> in a terminal to check and fix these.
-        </CardDescription>
+        {ready === false && (
+          <CardDescription className="text-xs">
+            Run <span className="font-mono">python3 install.py</span> in a terminal to check and fix these.
+          </CardDescription>
+        )}
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex flex-col divide-y divide-border">
+        {checklist && <Checklist env={checklist} picked={picked} />}
+        <div className="py-2.5 first:pt-0">
+          <OcrRow demo={demo} />
+        </div>
+        <div className="pt-2.5">
+          <DictationRow demo={demo} />
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Ollama, the local model, the documents and the optional Savant key. */
+function Checklist({ env, picked }: { env: EnvironmentInfo; picked: string }) {
+  const rows = setupRows(env, picked);
+  const model = activeModel(env, picked);
+  const { pull, start } = usePull(env.active_pull_job);
+  const running = env.ollama === "running";
+  const other = PULLABLE.find((m) => m !== model && !hasModel(env.local_models, m));
+
+  return (
         <ul className="flex flex-col divide-y divide-border">
           {rows.map((row) => {
             const pulling = row.id === "model" && (pull || row.state === "working");
             return (
-              <li key={row.id} className="flex flex-col gap-2 py-2.5 first:pt-0 last:pb-0">
+              <li key={row.id} className="flex flex-col gap-2 py-2.5 first:pt-0">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex min-w-0 flex-1 items-start gap-2">
                     {pulling && !pull?.error ? (
@@ -282,7 +348,5 @@ export function SetupCard({ env, picked }: { env: EnvironmentInfo; picked: strin
             );
           })}
         </ul>
-      </CardContent>
-    </Card>
   );
 }

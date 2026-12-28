@@ -2,12 +2,11 @@ import {
   BookOpenIcon,
   CpuIcon,
   DollarSignIcon,
-  KeyRoundIcon,
   LockIcon,
-  ShieldCheckIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -31,7 +30,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { OcrCard } from "@/components/OcrCard";
 import { SetupCard } from "@/components/SetupCard";
 import {
   Table,
@@ -41,10 +39,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useDictationStatus } from "@/hooks/useDictationStatus";
 import { formatNumber } from "@/lib/api";
 import type { Scope } from "@/lib/hash-route";
 import type { LocalSettings } from "@/lib/settings";
+import { computeSpendSummary } from "@/lib/spend";
 import type { EnvironmentInfo } from "@/lib/types";
 
 interface SettingsViewProps {
@@ -83,30 +81,13 @@ const SAMPLE_SPEND_LEDGER = [
 /** Value of the Select option that follows the server's recommendation. */
 const RECOMMENDED = "__recommended__";
 
-function DictationRow() {
-  const d = useDictationStatus();
-  const text =
-    d.state === "ready"
-      ? `Ready (${d.model})`
-      : d.state === "loading"
-        ? "Loading the speech model…"
-        : d.state === "off"
-          ? "Turned off (LOCALMEMO_DICTATION=off)"
-          : d.state === "unavailable"
-            ? `Unavailable: ${d.reason}`
-            : "Checking…";
-  return (
-    <div className="flex flex-col gap-1 text-xs">
-      <div className="flex items-center justify-between gap-3">
-        <span className="font-semibold">Dictation</span>
-        <span className="text-muted-foreground">{text}</span>
-      </div>
-      <p className="text-muted-foreground">
-        Speech is transcribed on this computer. Audio is not saved.
-      </p>
-    </div>
-  );
-}
+const CONTEXT_WINDOWS: Record<string, string> = {
+  "32768": "32,768 tokens (low VRAM)",
+  "65536": "65,536 tokens (recommended)",
+  "131072": "131,072 tokens (16 GB+ memory)",
+};
+
+const SPEND = computeSpendSummary(SAMPLE_SPEND_LEDGER);
 
 export function SettingsView({
   env,
@@ -119,14 +100,9 @@ export function SettingsView({
   const inDemo = scope === "demo";
   const localModels = env?.local_models ?? [];
   const ollamaOnline = env?.ollama === "running";
-  const totalSpend = SAMPLE_SPEND_LEDGER.reduce((s, r) => s + r.costUsd, 0);
-  const mappingSpend = SAMPLE_SPEND_LEDGER.filter((r) =>
-    r.operation.includes("map")
-  ).reduce((s, r) => s + r.costUsd, 0);
-  const clientSpend = totalSpend - mappingSpend;
   const budgetPct =
     settings.monthlyBudgetUsd > 0
-      ? Math.min(100, (totalSpend / settings.monthlyBudgetUsd) * 100)
+      ? Math.min(100, (SPEND.total / settings.monthlyBudgetUsd) * 100)
       : 0;
 
   return (
@@ -141,37 +117,9 @@ export function SettingsView({
           </p>
         </div>
 
-        {/* Demo data: the permanent way in (and out) after the launch screen is gone */}
-        {(inDemo || env?.demo_available) && (
-          <Card className="border-border bg-card shadow-2xs">
-            <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <BookOpenIcon className="size-4 text-citation" />
-                Demo data
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Three worked examples on public law, read-only: memos,
-                evaluation reader rounds and sources. Nothing in your workspace
-                is shown or changed.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <button
-                type="button"
-                onClick={inDemo ? onExitDemo : onViewDemo}
-                className="h-8 cursor-pointer rounded-lg border border-border bg-secondary px-3 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent"
-              >
-                {inDemo ? "Exit demo" : "View demo data"}
-              </button>
-            </CardContent>
-          </Card>
-        )}
+        <SetupCard env={env} picked={settings.localModel} demo={inDemo} />
 
-        {!inDemo && env && <SetupCard env={env} picked={settings.localModel} />}
-
-        <OcrCard demo={inDemo} />
-
-        {/* Section 1: Local Models */}
+        {/* Local models */}
         <Card className="border-border bg-card shadow-2xs">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between gap-2">
@@ -223,7 +171,11 @@ export function SettingsView({
                       id="settings-local-model"
                       className="w-full font-mono text-xs"
                     >
-                      <SelectValue placeholder="Select Ollama model" />
+                      <SelectValue placeholder="Select Ollama model">
+                        {(value: string) =>
+                          value === RECOMMENDED ? `Recommended (${env?.default_model ?? "…"})` : value
+                        }
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       <SelectGroup>
@@ -265,19 +217,17 @@ export function SettingsView({
                       id="settings-ctx"
                       className="w-full font-mono text-xs"
                     >
-                      <SelectValue />
+                      <SelectValue>
+                        {(value: string) => CONTEXT_WINDOWS[value] ?? `${formatNumber(Number(value))} tokens`}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       <SelectGroup>
-                        <SelectItem value="32768" className="font-mono text-xs">
-                          32,768 tokens (low VRAM)
-                        </SelectItem>
-                        <SelectItem value="65536" className="font-mono text-xs">
-                          65,536 tokens (recommended)
-                        </SelectItem>
-                        <SelectItem value="131072" className="font-mono text-xs">
-                          131,072 tokens (16 GB+ memory)
-                        </SelectItem>
+                        {Object.entries(CONTEXT_WINDOWS).map(([value, label]) => (
+                          <SelectItem key={value} value={value} className="font-mono text-xs">
+                            {label}
+                          </SelectItem>
+                        ))}
                       </SelectGroup>
                     </SelectContent>
                   </Select>
@@ -304,38 +254,21 @@ export function SettingsView({
                   Always enforced
                 </Badge>
               </div>
-              <p className="text-[11.5px] leading-relaxed text-muted-foreground">
-                Private client matters are redacted locally and verified before
-                any mapping request leaves <span className="font-mono">127.0.0.1</span>.
-              </p>
             </FieldGroup>
           </CardContent>
         </Card>
 
-        {/* Section 2: Savant API Spending */}
+        {/* Savant spend */}
         <Card className="border-border bg-card shadow-2xs">
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2 text-sm font-semibold">
                 <DollarSignIcon className="size-4 text-egress" />
-                Savant API spending (SubQ)
+                Savant mapping spend
               </CardTitle>
-              <div className="flex items-center gap-1.5">
-                <Badge
-                  variant="outline"
-                  className={
-                    env?.savant
-                      ? "border-local-border bg-local-subtle font-mono text-[10px] text-local"
-                      : "font-mono text-[10px] text-muted-foreground"
-                  }
-                >
-                  <KeyRoundIcon className="mr-1 size-3" />
-                  {env?.savant ? "Savant key saved" : "No Savant key"}
-                </Badge>
-                <Badge variant="secondary" className="font-mono text-[10px]">
-                  Preview data
-                </Badge>
-              </div>
+              <Badge variant="secondary" className="font-mono text-[10px]">
+                Sample data
+              </Badge>
             </div>
             <CardDescription className="text-xs">
               Savant maps each document once. Research and follow-ups run on
@@ -351,7 +284,7 @@ export function SettingsView({
                   Month-to-date
                 </span>
                 <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">
-                  ${totalSpend.toFixed(2)}
+                  ${SPEND.total.toFixed(2)}
                 </div>
                 <span className="font-mono text-[10.5px] text-muted-foreground">
                   of ${settings.monthlyBudgetUsd.toFixed(2)} budget
@@ -360,13 +293,13 @@ export function SettingsView({
 
               <div className="rounded-lg border border-border bg-background/60 p-3">
                 <span className="text-[11px] text-muted-foreground">
-                  One-time mapping
+                  Public law maps
                 </span>
                 <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">
-                  ${mappingSpend.toFixed(2)}
+                  ${SPEND.publicSpend.toFixed(2)}
                 </div>
                 <span className="text-[10.5px] text-muted-foreground">
-                  2 corpora mapped once
+                  {SPEND.publicCount} statute{SPEND.publicCount === 1 ? "" : "s"} mapped
                 </span>
               </div>
 
@@ -375,10 +308,10 @@ export function SettingsView({
                   Client matter maps
                 </span>
                 <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">
-                  ${clientSpend.toFixed(2)}
+                  ${SPEND.clientSpend.toFixed(2)}
                 </div>
                 <span className="text-[10.5px] text-muted-foreground">
-                  Research itself: $0, local
+                  {SPEND.clientCount} matter{SPEND.clientCount === 1 ? "" : "s"} mapped
                 </span>
               </div>
             </div>
@@ -419,7 +352,7 @@ export function SettingsView({
                 <span>{budgetPct.toFixed(1)}% used</span>
                 <span>
                   Remaining: $
-                  {Math.max(0, settings.monthlyBudgetUsd - totalSpend).toFixed(
+                  {Math.max(0, settings.monthlyBudgetUsd - SPEND.total).toFixed(
                     2
                   )}
                 </span>
@@ -465,23 +398,24 @@ export function SettingsView({
                 </TableBody>
               </Table>
             </div>
-
-            {inDemo ? (
-              <p className="text-xs text-muted-foreground">
-                Dictation is off in the demo. See the README to set it up for
-                your workspace.
-              </p>
-            ) : (
-              <DictationRow />
-            )}
-
-            <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <ShieldCheckIcon className="size-3.5 shrink-0 text-local" />
-              Live billing telemetry &amp; per-call token accounting are tracked
-              in <span className="font-mono">app/web/BACKEND_TODO.md</span>.
-            </p>
           </CardContent>
         </Card>
+
+        {/* The permanent way into (and out of) the demo after the launch screen is gone */}
+        {(inDemo || env?.demo_available) && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border px-4 py-3 text-xs">
+            <p className="flex min-w-0 flex-1 items-start gap-2 text-muted-foreground">
+              <BookOpenIcon className="mt-0.5 size-3.5 shrink-0 text-citation" />
+              <span>
+                <span className="font-medium text-foreground">Demo mode</span> · Eighteen public-law questions with
+                each reader&apos;s answer, its grade, and the answer key (read-only).
+              </span>
+            </p>
+            <Button type="button" variant="outline" size="sm" onClick={inDemo ? onExitDemo : onViewDemo}>
+              {inDemo ? "Exit demo" : "Open demo"}
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   );

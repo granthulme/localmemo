@@ -72,36 +72,38 @@ export function MapQuestions({
           Savant has {questions.length} question{questions.length === 1 ? "" : "s"}
         </CardTitle>
         <CardDescription>
-          The law may depend on these facts, and your documents don&apos;t settle them.{" "}
           {paused
-            ? "Savant has read the matter and stopped here, before writing the map. "
-            : "The map is ready to use without them. "}
-          The questions and your answers are added to this matter&apos;s answers file and redacted on this computer.
-          After you review them, Savant goes on from where it stopped{paused ? "" : " and updates the map"}.
+            ? "Savant paused before writing the map. Your answers are redacted on this computer for your review before it continues."
+            : "The current map is usable without these. Your answers are redacted on this computer for your review before Savant updates it."}
         </CardDescription>
       </CardHeader>
       <CardContent>
         <Questionnaire items={items} onSubmit={submit}>
           <QuestionnaireProgress />
-          {questions.map((q) => (
-            <QuestionnaireItem key={q.id} name={q.id}>
-              <QuestionnaireTitle>{q.question}</QuestionnaireTitle>
-              {q.why && <QuestionnaireDescription>{q.why}</QuestionnaireDescription>}
-              <QuestionnaireChoices>
-                {q.options.map((o) => (
-                  <QuestionnaireChoice key={o} value={o}>
-                    {o}
-                  </QuestionnaireChoice>
-                ))}
-                <QuestionnaireInput
-                  aria-label={q.options.length > 0 ? "Another answer" : "Your answer"}
-                  placeholder={q.options.length > 0 ? "Or answer in your own words…" : "Answer in your own words…"}
-                  maxLength={6000}
-                />
-              </QuestionnaireChoices>
-              <QuestionnaireError>Answer this question or skip it.</QuestionnaireError>
-            </QuestionnaireItem>
-          ))}
+          {questions.map((q) => {
+            const shortOptions = q.options.length >= 2 && q.options.every((o) => o.length <= 36);
+            return (
+              <QuestionnaireItem key={q.id} name={q.id}>
+                <QuestionnaireTitle>{q.question}</QuestionnaireTitle>
+                {q.why && <QuestionnaireDescription>{q.why}</QuestionnaireDescription>}
+                <QuestionnaireChoices className={shortOptions ? "sm:grid-cols-2" : undefined}>
+                  {q.options.map((o) => (
+                    <QuestionnaireChoice key={o} value={o}>
+                      {o}
+                    </QuestionnaireChoice>
+                  ))}
+                  <div className={shortOptions ? "sm:col-span-2" : undefined}>
+                    <QuestionnaireInput
+                      aria-label={q.options.length > 0 ? "Another answer" : "Your answer"}
+                      placeholder={q.options.length > 0 ? "Or answer in your own words…" : "Answer in your own words…"}
+                      maxLength={6000}
+                    />
+                  </div>
+                </QuestionnaireChoices>
+                <QuestionnaireError>Answer this question or skip it.</QuestionnaireError>
+              </QuestionnaireItem>
+            );
+          })}
           <QuestionnaireActions>
             <QuestionnairePrevious />
             <QuestionnaireSkip />

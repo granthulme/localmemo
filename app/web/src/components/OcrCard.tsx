@@ -4,13 +4,6 @@ import { ScanTextIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
   fetchOcrStatus,
   OCR_SECTION_ID,
   startOcrInstall,
@@ -80,8 +73,8 @@ function useOcrInstall(activeJob: string | null | undefined) {
   return { state, start };
 }
 
-/** Settings > OCR: status, and (outside the demo) the button that turns it on. */
-export function OcrCard({ demo }: { demo: boolean }) {
+/** Settings > System & input > OCR: status, and (outside the demo) the button that turns it on. */
+export function OcrRow({ demo }: { demo: boolean }) {
   const ref = React.useRef<HTMLDivElement>(null);
   const status = useQuery({ queryKey: ["ocr-status"], queryFn: fetchOcrStatus });
   const { state, start } = useOcrInstall(demo ? null : status.data?.active_job);
@@ -98,16 +91,19 @@ export function OcrCard({ demo }: { demo: boolean }) {
       ? "On"
       : st.platform_supported
         ? "Off"
-        : "Not available on this computer";
+        : "Not available";
 
   return (
-    <Card id={OCR_SECTION_ID} ref={ref} className="scroll-mt-6 border-border bg-card shadow-2xs">
-      <CardHeader className="pb-3">
-        <div className="flex items-center justify-between gap-2">
-          <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-            <ScanTextIcon className="size-4 text-local" />
-            OCR for scanned files and images
-          </CardTitle>
+    <div id={OCR_SECTION_ID} ref={ref} className="flex scroll-mt-6 items-start gap-2 text-xs">
+      <ScanTextIcon className={on ? "size-4 shrink-0 text-local" : "size-4 shrink-0 text-muted-foreground"} />
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="font-medium text-foreground">OCR</div>
+            <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+              Scanned PDFs and images, read locally
+            </p>
+          </div>
           <Badge
             variant="outline"
             className={
@@ -119,21 +115,9 @@ export function OcrCard({ demo }: { demo: boolean }) {
             {label}
           </Badge>
         </div>
-        <CardDescription className="text-xs">
-          Reads scanned PDFs, PDFs printed as pictures, and image files (PNG, JPEG, TIFF, WebP) on
-          this computer. Without it those files are not imported.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 text-xs">
         {st && !st.platform_supported && (
           <p className="text-muted-foreground">
             OCR can't be installed here: {st.reason}.
-          </p>
-        )}
-        {on && (
-          <p className="text-muted-foreground">
-            OCR'd text is checked line by line: lines it is unsure of are listed on the file so you can
-            compare them with the original. The local model may flag lines; it never changes the text.
           </p>
         )}
         {!demo && st && st.platform_supported && !on && !state?.done && (
@@ -164,7 +148,7 @@ export function OcrCard({ demo }: { demo: boolean }) {
               : "OCR is on. Add the files again that needed OCR."}
           </p>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }

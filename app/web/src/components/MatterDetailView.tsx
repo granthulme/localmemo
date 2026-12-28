@@ -3,12 +3,13 @@ import {
   AlertTriangleIcon,
   ArrowRightIcon,
   BookOpenIcon,
-  CheckCircle2Icon,
+  DownloadIcon,
   FileTextIcon,
   FolderIcon,
   GlobeIcon,
   Loader2Icon,
   LockIcon,
+  MoreHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
   ScaleIcon,
@@ -31,7 +32,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { MapQuestions } from "@/components/MapQuestions";
 import { DeleteMatterDialog } from "@/components/MatterActionDialogs";
 import { IntakeForm } from "@/components/IntakeForm";
@@ -56,8 +64,13 @@ import {
   type RedactionEntity,
   type UploadResult,
 } from "@/lib/matters";
+import { defaultMatterTab, pinMapPanel, type MatterTab } from "@/lib/matterTabs";
 import { openOcrSettings } from "@/lib/ocr";
+import { shortRunDate } from "@/lib/recents";
 import type { RunItemSummary } from "@/lib/types";
+
+/** How many memos a public authority's page lists before "Show all". */
+const PUBLIC_MEMOS = 8;
 
 interface MatterDetailViewProps {
   matter: Matter;
@@ -120,13 +133,16 @@ export function MatterDetailView({
     matter.mapStatus === "mapping" || matter.mapStatus === "sending" || Boolean(progress?.running);
   const busy = mapping || uploading || approving;
   const [ocrFile, setOcrFile] = React.useState<CaseFileItem | null>(null);
+  const [tab, setTab] = React.useState<MatterTab>(() => defaultMatterTab(matter, mapping));
+  const [redactionDirty, setRedactionDirty] = React.useState(false);
+  const [allMemos, setAllMemos] = React.useState(false);
   // OCR never sets busy (uploads, removals and edits stay open); it only holds back mapping.
   const mapBlocked = matter.files.some((f) => f.textStatus === "reading")
     ? "A file is still being read with OCR; mapping can start when it finishes."
     : matter.files.some((f) => f.textStatus === "failed")
       ? "Remove the file that could not be read first."
       : (matter.intake?.open.length ?? 0) > 0
-        ? "Answer or skip the questions in About this matter first."
+        ? "Answer or skip the opening questions in the Questions tab first."
         : null;
   const review = matter.mapStatus === "awaiting_review" || matter.mapStatus === "failed" ? matter.review : null;
   React.useEffect(() => {
@@ -227,12 +243,25 @@ export function MatterDetailView({
     return <OverrideExplorer matter={matter} onBack={() => setExplorer(false)} />;
   }
 
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-[780px] flex-col gap-6 px-5 py-8">
-        {/* Matter Header */}
+  const when = formatWhen(matter.mappedAt);
+  const tokens =
+    matter.inputTokens != null
+      ? `${formatNumber(matter.inputTokens)} tok`
+      : matter.estimatedTokens
+        ? `~${formatNumber(matter.estimatedTokens)} est. tok`
+        : null;
+  const facts = [
+    matter.mapStatus === "mapped" ? `Mapped${when ? ` ${when}` : ""}` : null,
+    tokens,
+    `${matter.files.length} file${matter.files.length === 1 ? "" : "s"}`,
+  ].filter(Boolean);
+
+  const header = (
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex flex-col gap-1.5">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <h2 className="font-serif text-2xl font-medium tracking-tight text-foreground">
+              {matter.name}
+            </h2>
             <div className="flex flex-wrap items-center gap-2">
               {isPrivate ? (
                 <Badge
@@ -240,7 +269,7 @@ export function MatterDetailView({
                   className="gap-1 border-local-border bg-local-subtle text-[11px] text-local"
                 >
                   <LockIcon className="size-3" />
-                  Client Matter · Private
+                  Private · Redacted locally
                 </Badge>
               ) : (
                 <Badge
@@ -248,22 +277,11 @@ export function MatterDetailView({
                   className="gap-1 text-[11px] text-muted-foreground"
                 >
                   <GlobeIcon className="size-3" />
-                  Public Authority · Pre-mapped
+                  Public Authority
                 </Badge>
               )}
 
-              {matter.mapStatus === "mapped" && (
-                <Badge
-                  variant="outline"
-                  className="gap-1 border-local-border bg-local-subtle text-[11px] text-local"
-                >
-                  <CheckCircle2Icon className="size-3" />
-                  Mapped once
-                  {matter.estimatedTokens
-                    ? ` · ${formatNumber(matter.estimatedTokens)} tok`
-                    : ""}
-                </Badge>
-              )}
+              <span className="text-xs text-muted-foreground">· {facts.join(" · ")}</span>
 
               {matter.mapStatus === "needs_remap" && !mapping && (
                 <Badge
@@ -315,30 +333,9 @@ export function MatterDetailView({
                 </Badge>
               )}
             </div>
-
-            <h2 className="font-serif text-2xl font-medium tracking-tight text-foreground">
-              {matter.name}
-            </h2>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {matter.description}
-            </p>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {isPrivate && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => setConfirmDelete(true)}
-                disabled={busy}
-                aria-label="Delete matter"
-                title="Delete matter"
-                className="text-muted-foreground hover:text-destructive"
-              >
-                <Trash2Icon />
-              </Button>
-            )}
             {matter.hasMap && (
               <Button type="button" variant="outline" onClick={() => setExplorer(true)}>
                 <ScaleIcon data-icon="inline-start" />
@@ -356,33 +353,90 @@ export function MatterDetailView({
               </Button>
             ) : (
               <span className="max-w-56 text-right text-xs text-muted-foreground">
-                {matter.askableReason ?? "Not mapped yet."} Prepare the matter below, then approve the map
-                to ask questions.
+                {matter.askableReason ?? "Not mapped yet."} Prepare and approve the map to ask questions.
               </span>
+            )}
+            {isPrivate && (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Matter options"
+                      className="text-muted-foreground hover:text-foreground"
+                    />
+                  }
+                >
+                  <MoreHorizontalIcon />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  {matter.intake?.canExport && (
+                    <DropdownMenuItem onClick={() => window.location.assign(exportAnswersUrl(matter.id))}>
+                      <DownloadIcon />
+                      Export answers
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem
+                    variant="destructive"
+                    disabled={busy}
+                    onClick={() => setConfirmDelete(true)}
+                  >
+                    <Trash2Icon />
+                    Delete matter…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
           </div>
         </div>
+  );
 
-        {isPrivate && !mapping && (matter.questions?.length ?? 0) > 0 && (
-          <MapQuestions
-            key={matter.questions!.map((q) => q.id).join()}
-            questions={matter.questions!}
-            paused={Boolean(matter.paused)}
-            disabled={busy}
-            onSubmit={handleAnswers}
-          />
-        )}
+  const mapPinned = pinMapPanel(matter, mapping);
+  const mapPanel = isPrivate && matter.files.length > 0 && (
+    <MapPanel
+      matter={matter}
+      progress={progress}
+      mapping={mapping}
+      disabled={busy}
+      blocked={mapBlocked}
+      approving={approving}
+      redactionDirty={redactionDirty}
+      onOpenRedaction={() => setTab("redaction")}
+      onOpenQuestions={() => setTab("questions")}
+      onRemap={handleRemap}
+      onReview={() => setReviewOpen(true)}
+      onOverrides={() => setExplorer(true)}
+      onApprove={() => review && handleApprove(review.reviewId).catch(() => {})}
+      onDiscard={handleDiscard}
+    />
+  );
 
-        {isPrivate && (
-          <IntakeForm
-            key={`${matter.id}:${matter.intake?.questions.length ?? 0}`}
-            matter={matter}
-            disabled={busy}
-            onSave={(answers, skipped) => onSaveIntake(matter.id, answers, skipped)}
-          />
-        )}
+  const openQuestions = (matter.questions?.length ?? 0) + (matter.intake?.open.length ?? 0);
+  const redactionRules =
+    (matter.entities?.length ?? 0) + (matter.neverRedact?.length ?? 0) + (matter.exactRedactions?.length ?? 0);
+  const threads = `${relatedItems.length} thread${relatedItems.length === 1 ? "" : "s"}`;
 
-        {/* Case Files / Authorities Binder */}
+  const memoList = (items: RunItemSummary[]) => (
+    <div className="flex flex-col gap-1.5">
+      {items.map((it) => (
+        <button
+          key={`${it.run}/${it.model}/${it.id}`}
+          type="button"
+          onClick={() => onSelectItem(it)}
+          className="flex cursor-pointer items-center gap-3 rounded-xl border border-border bg-card/60 px-3.5 py-2.5 text-left text-xs transition-colors hover:border-ring/50 hover:bg-card"
+        >
+          <span className="line-clamp-1 min-w-0 flex-1 text-foreground">{it.question}</span>
+          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{shortRunDate(it.run)}</span>
+          <ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        </button>
+      ))}
+    </div>
+  );
+
+  // Case files, or a public authority's included text
+  const filesCard = (
         <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -426,6 +480,10 @@ export function MatterDetailView({
               </>
             )}
           </div>
+
+          {!isPrivate && matter.description && (
+            <p className="text-xs leading-relaxed text-muted-foreground">{matter.description}</p>
+          )}
 
           {matter.files.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
@@ -508,6 +566,15 @@ export function MatterDetailView({
             </ul>
           )}
 
+          {!mapPinned && mapPanel}
+        </section>
+  );
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto flex w-full max-w-[780px] flex-col gap-6 px-5 py-8">
+        {header}
+
           {isPrivate && notices.length > 0 && (
             <div
               role="alert"
@@ -536,43 +603,111 @@ export function MatterDetailView({
             </div>
           )}
 
-          {isPrivate && matter.files.length > 0 && (
-            <MapPanel
-              matter={matter}
-              progress={progress}
-              mapping={mapping}
-              disabled={busy}
-              blocked={mapBlocked}
-              approving={approving}
-              onRemap={handleRemap}
-              onReview={() => setReviewOpen(true)}
-              onOverrides={() => setExplorer(true)}
-              onApprove={() => review && handleApprove(review.reviewId).catch(() => {})}
-              onDiscard={handleDiscard}
-            />
-          )}
-        </section>
+        {mapPinned && mapPanel}
 
-        {isPrivate && (
-          <RedactionListEditor
-            matter={matter}
-            disabled={busy}
-            onSave={(entities) => onUpdateMatter(matter.id, { entities })}
-          />
-        )}
-        {isPrivate && (
-          <KeptListEditor
-            matter={matter}
-            disabled={busy}
-            onSave={(neverRedact) => onUpdateMatter(matter.id, { neverRedact })}
-          />
-        )}
-        {isPrivate && (
-          <ExactListEditor
-            matter={matter}
-            disabled={busy}
-            onSave={(exactRedactions) => onUpdateMatter(matter.id, { exactRedactions })}
-          />
+        {isPrivate ? (
+          // Every panel stays mounted, so switching tabs never discards an unsaved answer or edit.
+          <Tabs value={tab} onValueChange={(v) => setTab(v as MatterTab)} className="gap-5">
+            <TabsList variant="line" className="w-full justify-start border-b border-border">
+              <MatterTabTrigger value="questions" label="Questions" count={openQuestions} />
+              <MatterTabTrigger value="files" label="Files" count={matter.files.length} showZero />
+              <MatterTabTrigger value="redaction" label="Redaction rules" count={redactionRules}>
+                {redactionDirty && (
+                  <span className="rounded-full border border-egress-border bg-egress-subtle px-1.5 text-[10px] leading-4 text-egress">
+                    Unsaved
+                  </span>
+                )}
+              </MatterTabTrigger>
+              <MatterTabTrigger value="memos" label="Research memos" count={relatedItems.length} showZero />
+            </TabsList>
+
+            <TabsContent value="questions" keepMounted className="flex flex-col gap-4">
+              {!mapping && (matter.questions?.length ?? 0) > 0 && (
+                <MapQuestions
+                  key={matter.questions!.map((q) => q.id).join()}
+                  questions={matter.questions!}
+                  paused={Boolean(matter.paused)}
+                  disabled={busy}
+                  onSubmit={handleAnswers}
+                />
+              )}
+              <IntakeForm
+                key={`${matter.id}:${matter.intake?.questions.length ?? 0}`}
+                matter={matter}
+                disabled={busy}
+                onSave={(answers, skipped) => onSaveIntake(matter.id, answers, skipped)}
+              />
+              {relatedItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setTab("memos")}
+                  className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border px-3.5 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
+                >
+                  <span>Recent memos in this matter</span>
+                  <span className="shrink-0">{threads} · View all →</span>
+                </button>
+              )}
+            </TabsContent>
+
+            <TabsContent value="files" keepMounted>
+              {filesCard}
+            </TabsContent>
+
+            <TabsContent value="redaction" keepMounted className="flex flex-col gap-4">
+              <RedactionListEditor
+                matter={matter}
+                disabled={busy}
+                onSave={(entities) => onUpdateMatter(matter.id, { entities })}
+                onDirtyChange={setRedactionDirty}
+              />
+              <KeptListEditor
+                matter={matter}
+                disabled={busy}
+                onSave={(neverRedact) => onUpdateMatter(matter.id, { neverRedact })}
+              />
+              <ExactListEditor
+                matter={matter}
+                disabled={busy}
+                onSave={(exactRedactions) => onUpdateMatter(matter.id, { exactRedactions })}
+              />
+            </TabsContent>
+
+            <TabsContent value="memos" keepMounted>
+              {relatedItems.length > 0 ? (
+                memoList(relatedItems)
+              ) : (
+                <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+                  No research memos in this matter yet.
+                  {matter.askable !== false && (
+                    <Button type="button" variant="outline" size="xs" onClick={() => onStartResearchInMatter(matter)}>
+                      New research
+                    </Button>
+                  )}
+                </div>
+              )}
+            </TabsContent>
+          </Tabs>
+        ) : (
+          <>
+            {filesCard}
+            {relatedItems.length > 0 && (
+              <section className="flex flex-col gap-2">
+                <h3 className="text-xs font-medium text-muted-foreground">Research memos in this matter</h3>
+                {memoList(allMemos ? relatedItems : relatedItems.slice(0, PUBLIC_MEMOS))}
+                {!allMemos && relatedItems.length > PUBLIC_MEMOS && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="self-center"
+                    onClick={() => setAllMemos(true)}
+                  >
+                    Show all {relatedItems.length}
+                  </Button>
+                )}
+              </section>
+            )}
+          </>
         )}
 
         <Dialog open={confirmSkip !== null} onOpenChange={(open) => !open && setConfirmSkip(null)}>
@@ -601,30 +736,6 @@ export function MatterDetailView({
             </DialogFooter>
           </DialogContent>
         </Dialog>
-
-        {/* Prior research memos in this matter */}
-        {relatedItems.length > 0 && (
-          <section className="flex flex-col gap-2">
-            <h3 className="text-xs font-medium text-muted-foreground">
-              Research memos in this matter
-            </h3>
-            <div className="flex flex-col gap-1.5">
-              {relatedItems.map((it) => (
-                <button
-                  key={`${it.run}/${it.model}/${it.id}`}
-                  type="button"
-                  onClick={() => onSelectItem(it)}
-                  className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-card/60 px-3.5 py-2.5 text-left text-xs transition-colors hover:border-ring/50 hover:bg-card"
-                >
-                  <span className="line-clamp-1 text-foreground">
-                    {it.question}
-                  </span>
-                  <ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
       </div>
 
       <OcrLinesDialog matterId={matter.id} file={ocrFile} onClose={() => setOcrFile(null)} />
@@ -653,6 +764,32 @@ export function MatterDetailView({
   );
 }
 
+function MatterTabTrigger({
+  value,
+  label,
+  count,
+  showZero = false,
+  children,
+}: {
+  value: MatterTab;
+  label: string;
+  count: number;
+  showZero?: boolean;
+  children?: React.ReactNode;
+}) {
+  return (
+    <TabsTrigger value={value} className="flex-none px-2.5 text-xs">
+      {label}
+      {(showZero || count > 0) && (
+        <span className="rounded-full bg-muted px-1.5 font-mono text-[10px] leading-4 text-muted-foreground">
+          {count}
+        </span>
+      )}
+      {children}
+    </TabsTrigger>
+  );
+}
+
 function MapPanel({
   matter,
   progress,
@@ -660,6 +797,9 @@ function MapPanel({
   disabled,
   blocked,
   approving,
+  redactionDirty,
+  onOpenRedaction,
+  onOpenQuestions,
   onRemap,
   onReview,
   onOverrides,
@@ -673,6 +813,10 @@ function MapPanel({
   /** Why mapping cannot start yet (a file is being read with OCR, or failed), if so. */
   blocked: string | null;
   approving: boolean;
+  /** The redaction list has edits that are not saved, so a redaction would miss them. */
+  redactionDirty: boolean;
+  onOpenRedaction: () => void;
+  onOpenQuestions: () => void;
   onRemap: () => void;
   onReview: () => void;
   onOverrides: () => void;
@@ -685,6 +829,8 @@ function MapPanel({
   const failedWithReview = status === "failed" && !mapping && Boolean(review);
   const outbound = progress?.outboundChars ?? matter.outboundChars ?? null;
   const toFix = review?.blocked ? review.problems ?? 0 : 0;
+  const waitingOnAnswers =
+    (matter.intake?.open.length ?? 0) > 0 || (Boolean(matter.paused) && (matter.questions?.length ?? 0) > 0);
   const warnings = (awaiting || failedWithReview ? review?.warnings : progress?.warnings) ?? [];
   const tone =
     status === "failed" && !mapping
@@ -731,7 +877,7 @@ function MapPanel({
       </>
     );
   } else if (matter.paused && (matter.questions?.length ?? 0) > 0) {
-    message = "Savant has read the matter and is waiting. Answer or skip its questions above to continue.";
+    message = "Savant has read the matter and is waiting. Answer or skip its questions in the Questions tab to continue.";
   } else {
     message =
       "Case files or the redaction list changed. The matter is redacted on this machine first, and you review and approve the redacted text before anything is sent.";
@@ -777,6 +923,11 @@ function MapPanel({
           </div>
         ) : (
           <div className="flex flex-wrap gap-1.5">
+            {waitingOnAnswers && !mapping && (
+              <Button type="button" size="xs" onClick={onOpenQuestions}>
+                Open questions
+              </Button>
+            )}
             {status === "mapped" && !mapping && (
               <Button type="button" size="xs" onClick={onOverrides}>
                 <ScaleIcon data-icon="inline-start" />
@@ -797,6 +948,17 @@ function MapPanel({
           </div>
         )}
       </div>
+      {redactionDirty && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px] text-egress">
+          <span className="flex items-start gap-1.5">
+            <AlertTriangleIcon className="mt-0.5 size-3 shrink-0" />
+            Unsaved changes in Redaction rules will not be applied until saved.
+          </span>
+          <Button type="button" variant="outline" size="xs" onClick={onOpenRedaction}>
+            Open redaction rules
+          </Button>
+        </div>
+      )}
       {blocked && !mapping && !awaiting && !failedWithReview && (
         <p className="border-t border-border/60 pt-2 text-[11px] text-egress">{blocked}</p>
       )}
@@ -809,9 +971,6 @@ function MapPanel({
         <p className="text-[11px] text-muted-foreground">
           <strong>Kept as written by you:</strong> {review?.kept?.join(", ")}
         </p>
-      )}
-      {blocked && !mapping && !awaiting && !failedWithReview && (
-        <p className="text-[11px] text-muted-foreground">{blocked}</p>
       )}
       {warnings.length > 0 && (
         <ul className="flex flex-col gap-1 border-t border-border/60 pt-2 text-[11px] text-muted-foreground">
@@ -845,10 +1004,12 @@ function RedactionListEditor({
   matter,
   disabled,
   onSave,
+  onDirtyChange,
 }: {
   matter: Matter;
   disabled: boolean;
   onSave: (entities: RedactionEntity[]) => Promise<Matter>;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [drafts, setDrafts] = React.useState<EntityDraft[]>(() => toDrafts(matter.entities));
   const [saving, setSaving] = React.useState(false);
@@ -857,6 +1018,7 @@ function RedactionListEditor({
     setDrafts(JSON.parse(saved) as EntityDraft[]);
   }, [matter.id, saved]);
   const dirty = JSON.stringify(drafts) !== saved;
+  React.useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
 
   const set = (i: number, patch: Partial<EntityDraft>) =>
     setDrafts((d) => d.map((x, j) => (j === i ? { ...x, ...patch } : x)));

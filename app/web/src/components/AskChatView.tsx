@@ -30,9 +30,10 @@ import {
 import { LocalMemoLogo } from "@/components/LocalMemoLogo";
 import { useDictation } from "@/hooks/useDictation";
 import { refreshDictationStatus, useDictationStatus } from "@/hooks/useDictationStatus";
-import { startAskJob } from "@/lib/api";
+import { isMatterDoc, startAskJob } from "@/lib/api";
 import { formatBytes, type Matter, ACCEPTED_FILES } from "@/lib/matters";
 import { askBlockers, askTarget } from "@/lib/askTarget";
+import { pickPendingQuestionsMatter, shortRunDate } from "@/lib/recents";
 import { setupRows } from "@/lib/setupRows";
 import type { EnvironmentInfo, JobEvent, RunItemSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -46,6 +47,8 @@ interface AskChatViewProps {
   onSelectMatterId: (id: string | null) => void;
   onOpenNewMatter: (prefillFiles?: File[]) => void;
   sampleItems: RunItemSummary[];
+  /** The name to show for an item's document or matter. */
+  resolveDocName: (doc: string | undefined) => string;
   onSelectSample: (item: RunItemSummary) => void;
   onJobDone: (run: string, model: string, id: string) => void;
   /** Opens Settings at the Setup card. */
@@ -71,6 +74,7 @@ export function AskChatView({
   onSelectMatterId,
   onOpenNewMatter,
   sampleItems,
+  resolveDocName,
   onSelectSample,
   onJobDone,
   onOpenSetup,
@@ -108,6 +112,8 @@ export function AskChatView({
     () => allMatters.find((m) => m.id === selectedMatterId) ?? null,
     [allMatters, selectedMatterId]
   );
+  const pendingQuestionsMatter = pickPendingQuestionsMatter(selectedMatter, clientMatters);
+  const pendingQuestions = pendingQuestionsMatter?.questions?.length ?? 0;
   const target = askTarget(selectedMatter);
   // Only what this question needs: a missing Savant key never blocks one, and a client matter does
   // not need the bundled public-law text.
@@ -419,10 +425,10 @@ export function AskChatView({
                       <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     )
                   ) : (
-                    <UploadIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
                   )}
                   <span className="truncate">
-                    {selectedMatter ? selectedMatter.name : "Import case files"}
+                    {selectedMatter ? selectedMatter.name : "Choose matter or statute"}
                   </span>
                   <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
                 </DropdownMenuTrigger>
@@ -502,7 +508,7 @@ export function AskChatView({
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              {selectedMatter && (
+              {selectedMatter ? (
                 <button
                   type="button"
                   onClick={() => onSelectMatterId(null)}
@@ -510,6 +516,14 @@ export function AskChatView({
                   className="cursor-pointer rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                 >
                   <XIcon className="size-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onOpenNewMatter(attachedFiles.length > 0 ? attachedFiles : undefined)}
+                  className="h-8 shrink-0 cursor-pointer rounded-xl px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  + New matter
                 </button>
               )}
             </div>
@@ -606,6 +620,24 @@ export function AskChatView({
           </p>
         </form>
 
+        {pendingQuestionsMatter && onOpenMatter && (
+          <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-egress-border bg-egress-subtle/50 px-3.5 py-2 text-xs">
+            <span className="flex min-w-0 text-foreground">
+              <span className="truncate font-medium">{pendingQuestionsMatter.name}</span>
+              <span className="shrink-0">
+                : Savant has {pendingQuestions} clarifying question{pendingQuestions === 1 ? "" : "s"}.
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => onOpenMatter(pendingQuestionsMatter.id)}
+              className="shrink-0 cursor-pointer font-medium text-citation hover:underline"
+            >
+              Review →
+            </button>
+          </div>
+        )}
+
         {/* Subtle quick-open recent research threads */}
         {sampleItems.length > 0 && (
           <div className="flex w-full flex-col gap-2 pt-2">
@@ -620,19 +652,25 @@ export function AskChatView({
                   onClick={() => onSelectSample(it)}
                   className="flex cursor-pointer flex-col gap-1 rounded-xl border border-border bg-card/60 p-3 text-left transition-colors hover:border-ring/50 hover:bg-card"
                 >
+                  <span className="font-mono text-[10.5px] text-muted-foreground">
+                    {shortRunDate(it.run)}
+                  </span>
                   <span className="line-clamp-2 text-xs leading-snug text-foreground">
                     {it.question}
+                  </span>
+                  <span className="mt-auto flex w-full min-w-0 items-center gap-1.5 pt-1 text-[11px] text-muted-foreground">
+                    {isMatterDoc(it.doc) ? (
+                      <FolderIcon className="size-3 shrink-0 text-local" />
+                    ) : (
+                      <BookOpenIcon className="size-3 shrink-0" />
+                    )}
+                    <span className="truncate">{resolveDocName(it.doc)}</span>
                   </span>
                 </button>
               ))}
             </div>
           </div>
         )}
-
-        <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          <LockIcon className="size-3 text-local" />
-          Runs locally on 127.0.0.1 · Your questions and memos never leave this computer
-        </p>
       </div>
     </div>
   );
