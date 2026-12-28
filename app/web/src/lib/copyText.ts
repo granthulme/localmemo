@@ -12,11 +12,14 @@ export interface CopySource {
   followups?: { section_md: string }[];
 }
 
-/** Links to provisions and to source lines only work inside the app: keep their text. */
-export function plainLinks(md: string): string {
+/** Links to provisions and to source lines only work inside the app: keep their text. `keepEscapes` is for text
+ * that is parsed as Markdown again (the print view): a name such as Draft_<v2>_*final*.pdf must stay escaped. */
+export function plainLinks(md: string, options?: { keepEscapes?: boolean }): string {
   return md.replace(/\[((?:\\.|[^\]\\])*)\]\(#([^)\s]*)\)/g, (_, text: string, to: string) =>
-    // The names of provisions are in table cells, where an escaped "|" must stay escaped.
-    text.replace(to.startsWith("src=") ? /\\([\\`*_[\]<>|#])/g : /\\([\\`*_[\]<>])/g, "$1"));
+    options?.keepEscapes
+      ? text
+      : // The names of provisions are in table cells, where an escaped "|" must stay escaped.
+        text.replace(to.startsWith("src=") ? /\\([\\`*_[\]<>|#])/g : /\\([\\`*_[\]<>])/g, "$1"));
 }
 
 export function buildCopyText(src: CopySource): string {

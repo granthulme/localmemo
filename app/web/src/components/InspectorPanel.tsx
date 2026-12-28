@@ -170,7 +170,7 @@ export function InspectorPanel({
   );
   if (sourceKey && scope !== "demo") {
     return (
-      <aside aria-label="Research inspector" className={panel}>
+      <aside data-print-hide aria-label="Research inspector" className={panel}>
         <DocumentView
           doc={item.doc}
           docName={itemDocName(item)}
@@ -186,7 +186,7 @@ export function InspectorPanel({
   }
 
   return (
-    <aside aria-label="Research inspector" className={panel}>
+    <aside data-print-hide aria-label="Research inspector" className={panel}>
       {/* Inspector Header */}
       {isSourceOpen ? (
         <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">

@@ -9,6 +9,7 @@ import type {
   ItemDetail,
   ReaderId,
   RunGroup,
+  SearchHit,
   SourceText,
 } from "./types";
 
@@ -87,6 +88,11 @@ export class RequestError extends Error {
     readonly data?: Record<string, unknown>
   ) {
     super(message);
+  }
+
+  /** A deleted chat is off the list although some of its files remain (see deleteChat). */
+  get removedFromList(): boolean {
+    return this.data?.removedFromList === true;
   }
 }
 
@@ -175,6 +181,35 @@ export function startFollowUp(
     `/api/chat/${encodeURIComponent(run)}/${encodeURIComponent(model)}/${encodeURIComponent(id)}/followup`,
     { message }
   );
+}
+
+function chatUrl(run: string, model: string, id: string): string {
+  return `/api/chat/${encodeURIComponent(run)}/${encodeURIComponent(model)}/${encodeURIComponent(id)}`;
+}
+
+/** Give a chat its own title; "" goes back to the one made from its question. */
+export function renameChat(
+  run: string,
+  model: string,
+  id: string,
+  title: string
+): Promise<{ run: string; model: string; id: string; title: string | null }> {
+  return postJson(chatUrl(run, model, id), { title }, "PATCH");
+}
+
+/** Delete a chat from this machine. A RequestError with `removedFromList` means it is gone from the list, but
+ * some files wait to be deleted. */
+export function deleteChat(
+  run: string,
+  model: string,
+  id: string
+): Promise<{ deleted: { run: string; model: string; id: string } }> {
+  return fetchJson(chatUrl(run, model, id), { method: "DELETE" });
+}
+
+/** Search saved memos by title, question, matter, words or cited provision. */
+export function searchMemos(query: string): Promise<{ query: string; results: SearchHit[] }> {
+  return fetchJson(`/api/search?q=${encodeURIComponent(query)}`);
 }
 
 /** Download a local model through Ollama (qwen3.5:4b or qwen3.5:9b). */

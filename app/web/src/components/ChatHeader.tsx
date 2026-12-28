@@ -80,7 +80,7 @@ export function ChatHeader({
   };
 
   return (
-    <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-3">
+    <header data-print-hide className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-3">
       {/* Left: sidebar toggle + clean Matter / Authority title (no Sonnet/Savant slider) */}
       <div className="flex min-w-0 items-center gap-2">
         {!sidebarOpen && (

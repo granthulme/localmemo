@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   BookOpenIcon,
   ChevronRightIcon,
@@ -14,6 +15,7 @@ import {
   SunIcon,
   XIcon,
 } from "lucide-react";
+import { ChatRow, type ChatActions } from "@/components/ChatRow";
 import { LocalMemoLogo } from "@/components/LocalMemoLogo";
 import { MatterRow, type MatterActions } from "@/components/MatterRow";
 import { Button } from "@/components/ui/button";
@@ -25,12 +27,15 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { formatElapsed, isViewingJob, jobStatusLabel, type ActiveJob, type ViewingTarget } from "@/lib/activeJobs";
+import { isMatterDoc, searchMemos } from "@/lib/api";
 import type { Scope, SelectedItemRef } from "@/lib/hash-route";
 import { pinnedFirst, type Matter } from "@/lib/matters";
+import { displayChatTitle } from "@/lib/memoLibrary";
 import type {
   EnvironmentInfo,
   RunGroup,
   RunItemSummary,
+  SearchHit,
 } from "@/lib/types";
 import { shortRunDate } from "@/lib/recents";
 import { activeModel, hasModel } from "@/lib/setupRows";
@@ -64,19 +69,28 @@ interface ChatSidebarProps {
   onOpenNewMatter: () => void;
   onSelectMatter: (matter: Matter) => void;
   matterActions: MatterActions;
+  chatActions: ChatActions;
   onSelectItem: (item: RunItemSummary) => void;
   /** The name to show for an item's document or matter. */
   resolveDocName: (doc: string | undefined) => string;
   onCollapse: () => void;
 }
 
-/** Shorten long legal questions into clean single-line chat titles */
-function chatTitle(question: string): string {
-  const cleaned = question
-    .replace(/^I am (?:the )?[^.?!]+?[.?!]\s+/i, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned || question.trim();
+/** The server's matches for a search over saved memos, once typing has paused; null until they arrive. */
+function useMemoSearch(query: string, enabled: boolean): SearchHit[] | null {
+  const [settled, setSettled] = React.useState("");
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(query), 200);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+  const ready = enabled && settled === query;
+  const { data } = useQuery({
+    queryKey: ["search", settled],
+    queryFn: () => searchMemos(settled),
+    enabled: ready,
+    staleTime: 0,
+  });
+  return ready && data ? data.results : null;
 }
 
 interface InProgressProps {
@@ -122,7 +136,7 @@ function InProgress({ jobs, viewing, cancellingJobIds, resolveDocName, onSelect,
             >
               <Loader2Icon className="size-3.5 shrink-0 animate-spin text-local" />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className={cn("w-full truncate", active && "font-medium")}>{chatTitle(text)}</span>
+                <span className={cn("w-full truncate", active && "font-medium")}>{displayChatTitle({ question: text })}</span>
                 <span className="w-full truncate text-[11px] text-sidebar-foreground/55">
                   {jobStatusLabel(cancelling ? { ...job, status: "cancelling" } : job)} ·{" "}
                   <span className="tabular-nums">{formatElapsed(job.created_at, nowMs)}</span> ·{" "}
@@ -173,6 +187,7 @@ export function ChatSidebar({
   onOpenNewMatter,
   onSelectMatter,
   matterActions,
+  chatActions,
   onSelectItem,
   resolveDocName,
   onCollapse,
@@ -181,17 +196,29 @@ export function ChatSidebar({
   const [showArchived, setShowArchived] = React.useState(false);
   const archived = clientMatters.filter((m) => m.archived);
 
+  const trimmedQuery = query.trim();
+  const hits = useMemoSearch(trimmedQuery, scope === "workspace" && trimmedQuery.length >= 2);
+
+  // Until the server answers, filter by what the page already has, so the list never goes blank.
   const recentItems = React.useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list: RunItemSummary[] = [];
+    if (hits) {
+      return hits.map((hit): { item: RunItemSummary; hit?: SearchHit } => ({
+        item: { ...hit, title: hit.title ?? undefined, set: "live" },
+        hit,
+      }));
+    }
+    const q = trimmedQuery.toLowerCase();
+    const list: { item: RunItemSummary; hit?: SearchHit }[] = [];
     for (const run of runs) {
       for (const it of run.items) {
-        if (q && !it.question.toLowerCase().includes(q)) continue;
-        list.push(it);
+        const texts =
+          scope === "demo" ? [it.question] : [displayChatTitle(it), it.question, resolveDocName(it.doc)];
+        if (q && !texts.some((t) => t.toLowerCase().includes(q))) continue;
+        list.push({ item: it });
       }
     }
     return list;
-  }, [runs, query]);
+  }, [runs, trimmedQuery, hits, scope, resolveDocName]);
 
   const model = env ? activeModel(env, localModel) : "";
   const localReady = Boolean(
@@ -199,7 +226,7 @@ export function ChatSidebar({
   );
 
   return (
-    <aside className="flex h-full w-64 shrink-0 flex-col border-r border-sidebar-border bg-sidebar select-none">
+    <aside data-print-hide className="flex h-full w-64 shrink-0 flex-col border-r border-sidebar-border bg-sidebar select-none">
       {/* Brand + collapse */}
       <div className="flex h-12 shrink-0 items-center justify-between px-3">
         <button
@@ -256,7 +283,8 @@ export function ChatSidebar({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search"
+            maxLength={200}
+            placeholder="Search memos & citations"
             aria-label="Search research history"
             className="h-8 w-full rounded-lg bg-transparent pr-7 pl-8 text-[13px] text-sidebar-foreground placeholder:text-sidebar-foreground/55 focus:bg-sidebar-accent/50 focus:outline-none"
           />
@@ -392,41 +420,24 @@ export function ChatSidebar({
                 No matching research
               </p>
             ) : (
-              recentItems.map((it) => {
-                const isActive =
-                  activeView === "replay" &&
-                  selectedItem?.run === it.run &&
-                  selectedItem?.model === it.model &&
-                  selectedItem?.id === it.id;
-
-                return (
-                  <button
-                    key={`${it.run}/${it.model}/${it.id}`}
-                    type="button"
-                    onClick={() => onSelectItem(it)}
-                    aria-current={isActive ? "true" : undefined}
-                    title={it.question}
-                    className={cn(
-                      "flex w-full cursor-pointer rounded-lg px-2.5 text-left text-[13px] transition-colors",
-                      scope === "demo" ? "h-8 items-center" : "flex-col py-1.5",
-                      isActive
-                        ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
-                        : "text-sidebar-foreground/85 hover:bg-sidebar-accent/55 hover:text-sidebar-accent-foreground"
-                    )}
-                  >
-                    {scope === "demo" ? (
-                      <span className="min-w-0 flex-1 truncate">{it.title || chatTitle(it.question)}</span>
-                    ) : (
-                      <>
-                        <span className="w-full truncate">{chatTitle(it.question)}</span>
-                        <span className="w-full truncate text-[11px] font-normal text-sidebar-foreground/55">
-                          {resolveDocName(it.doc)} · {shortRunDate(it.run)}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                );
-              })
+              recentItems.map(({ item: it, hit }) => (
+                <ChatRow
+                  key={`${it.run}/${it.model}/${it.id}`}
+                  item={it}
+                  hit={hit}
+                  active={
+                    activeView === "replay" &&
+                    selectedItem?.run === it.run &&
+                    selectedItem?.model === it.model &&
+                    selectedItem?.id === it.id
+                  }
+                  scope={scope}
+                  // A deleted matter's name is only known to the server, from the chat's own record.
+                  subtitle={`${hit && isMatterDoc(it.doc) ? hit.doc_title : resolveDocName(it.doc)} · ${shortRunDate(it.run)}`}
+                  onSelect={onSelectItem}
+                  actions={chatActions}
+                />
+              ))
             )}
           </div>
         </div>

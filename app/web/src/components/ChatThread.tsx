@@ -1,4 +1,7 @@
 import * as React from "react";
+import Markdown from "react-markdown";
+import rehypeSanitize from "rehype-sanitize";
+import remarkGfm from "remark-gfm";
 import {
   ArrowUpIcon,
   ArrowUpRightIcon,
@@ -8,19 +11,33 @@ import {
   ScaleIcon,
   CornerDownRightIcon,
   CpuIcon,
+  DownloadIcon,
   FileCheck2Icon,
   FileTextIcon,
   GlobeIcon,
   Loader2Icon,
   LockIcon,
   MessageSquarePlusIcon,
+  MoreHorizontalIcon,
+  PencilIcon,
   PlusIcon,
+  PrinterIcon,
   ShieldCheckIcon,
   SquareIcon,
+  Trash2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
+import type { ChatActions } from "@/components/ChatRow";
 import { LegalMarkdown } from "@/components/LegalMarkdown";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Tooltip,
@@ -34,12 +51,22 @@ import {
   formatModelName,
   formatNumber,
   isMatterDoc,
+  itemDocName,
   readerName,
   RequestError,
   startFollowUp,
 } from "@/lib/api";
 import { CitationButton, linkCitationsInText } from "@/lib/citations";
 import { buildCopyText, plainLinks } from "@/lib/copyText";
+import type { Scope } from "@/lib/hash-route";
+import {
+  exportBaseName,
+  exportUrl,
+  followupExtraQuestion,
+  memoDate,
+  splitFollowupSection,
+  stripLeadingH1,
+} from "@/lib/memoLibrary";
 import type { ItemDetail, JobEvent, OpenSource, ReaderId, ReaderRound } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -67,6 +94,10 @@ interface ChatThreadProps {
   /** Jobs asked to stop from anywhere in the app. */
   cancellingJobIds: ReadonlySet<string>;
   onCancelJob: (jobId: string) => void;
+  /** Exports are offered in the workspace only. */
+  scope: Scope;
+  /** Rename and delete, for your own chats. */
+  chatActions: ChatActions;
 }
 
 /** What following a job needs from the app. */
@@ -84,6 +115,71 @@ export interface FollowUpCallbacks {
   /** Opens the research that is already running, which this follow-up was refused for. */
   onOpenRunningJob: (job: BusyJobRef) => void;
 }
+
+/** Markdown for paper: the app's own links are plain text, so a saved PDF holds no address of this computer. */
+function PrintMarkdown({ children }: { children: string }) {
+  return (
+    <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>
+      {plainLinks(children, { keepEscapes: true })}
+    </Markdown>
+  );
+}
+
+/** The memo as printed or saved as PDF; hidden on screen (see "@media print" in index.css). What a person
+ * typed is shown as plain text, never as Markdown. */
+const PrintableMemo = React.memo(function PrintableMemo({
+  item,
+  includePrivacy,
+}: {
+  item: ItemDetail;
+  includePrivacy: boolean;
+}) {
+  const facts = [
+    ["Authority / Matter", itemDocName(item)],
+    ["Date", memoDate(item)],
+    ["Local model", formatModelName(item.model)],
+  ].filter(([, value]) => value);
+  const footer = item.export_footer;
+  return (
+    <div data-print-document className="hidden">
+      <header className="mb-6 border-b border-border pb-4">
+        <h1 className="mb-3 font-serif text-2xl font-semibold">{item.title || "Legal Research Memo"}</h1>
+        <dl className="text-sm">
+          {facts.map(([label, value]) => (
+            <div key={label} className="flex gap-2">
+              <dt className="shrink-0 font-semibold">{label}:</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </header>
+      <section className="mb-6 border-b border-border pb-4">
+        <h2 className="mb-2 text-base font-semibold">Question</h2>
+        <p className="whitespace-pre-wrap text-sm leading-relaxed">{item.question}</p>
+      </section>
+      <div className="chat-prose">
+        <PrintMarkdown>{stripLeadingH1(item.memo)}</PrintMarkdown>
+      </div>
+      {(item.followups ?? []).map((f) => {
+        const { heading, body } = splitFollowupSection(f.section_md);
+        return (
+          <section key={f.n} className="chat-prose mt-8">
+            {heading && <h2>{heading}</h2>}
+            {followupExtraQuestion(f) !== null && <p className="whitespace-pre-wrap">{f.message}</p>}
+            <PrintMarkdown>{body}</PrintMarkdown>
+          </section>
+        );
+      })}
+      {footer && (
+        <footer className="mt-8 flex flex-col gap-1.5 border-t border-border pt-3 text-xs text-muted-foreground">
+          <p>{footer.verification_note}</p>
+          {footer.source_summary && <p>{footer.source_summary}</p>}
+          {includePrivacy && <p>{footer.privacy_record}</p>}
+        </footer>
+      )}
+    </div>
+  );
+});
 
 interface ProgressLine {
   kind: JobEvent["kind"];
@@ -323,16 +419,25 @@ export function ChatThread({
   followUpCallbacks,
   cancellingJobIds,
   onCancelJob,
+  scope,
+  chatActions,
 }: ChatThreadProps) {
   const [questionExpanded, setQuestionExpanded] = React.useState(false);
   const [traceExpanded, setTraceExpanded] = React.useState(false);
+  const [includePrivacy, setIncludePrivacy] = React.useState(false);
   const followUp = useFollowUp(item, followUpCallbacks);
 
-  // Reset collapse states when switching threads
+  // Reset collapse states when switching threads, and the privacy record: ticked for one matter, it must not
+  // end up in another's export.
   React.useEffect(() => {
     setQuestionExpanded(false);
     setTraceExpanded(false);
+    setIncludePrivacy(false);
   }, [item?.run, item?.model, item?.id]);
+
+  // While printing, the page's title is the file name the browser suggests.
+  const restoreTitle = React.useRef<(() => void) | null>(null);
+  React.useEffect(() => () => restoreTitle.current?.(), []);
 
   if (isLoading) {
     return (
@@ -393,6 +498,22 @@ export function ChatThread({
   const copyQuestionAndMemo = () =>
     copy(buildCopyText({ question: item.question, memo: item.memo, followups }), "Question and memo");
 
+  const canExport = scope === "workspace" && isChat;
+  const printMemo = () => {
+    restoreTitle.current?.();
+    const before = document.title;
+    const restore = () => {
+      document.title = before;
+      window.removeEventListener("afterprint", restore);
+      restoreTitle.current = null;
+    };
+    restoreTitle.current = restore;
+    window.addEventListener("afterprint", restore);
+    document.title = exportBaseName(item.title || item.question, item.run);
+    // Printing stops the page: let the menu close first.
+    requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
+  };
+
   const submitFollowUp = (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = draft.trim();
@@ -401,7 +522,9 @@ export function ChatThread({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div data-print-root className="flex min-h-0 flex-1 flex-col">
+      {/* On paper the printable memo below takes this one's place; a run without one prints as it is. */}
+      <div data-print-hide={canExport || undefined} className="flex min-h-0 flex-1 flex-col">
       {/* Scrollable chat stream */}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-[760px] flex-col gap-6 px-5 pt-7 pb-12">
@@ -559,6 +682,75 @@ export function ChatThread({
                     <CopyIcon data-icon="inline-start" />
                     Copy memo
                   </Button>
+                  {canExport && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            className="text-muted-foreground hover:text-foreground"
+                          />
+                        }
+                      >
+                        <DownloadIcon data-icon="inline-start" />
+                        Export
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-72">
+                        <DropdownMenuItem
+                          onClick={() => window.location.assign(exportUrl(item, "docx", includePrivacy))}
+                        >
+                          <DownloadIcon />
+                          Word document (.docx)
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => window.location.assign(exportUrl(item, "md", includePrivacy))}
+                        >
+                          <FileTextIcon />
+                          Markdown (.md)
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={printMemo}>
+                          <PrinterIcon />
+                          Print / Save as PDF…
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuCheckboxItem
+                          checked={includePrivacy}
+                          onCheckedChange={(checked) => setIncludePrivacy(checked)}
+                        >
+                          Include privacy and mapping record
+                        </DropdownMenuCheckboxItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                  {canExport && canFollowUp && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label="Chat options"
+                            className="text-muted-foreground hover:text-foreground"
+                          />
+                        }
+                      >
+                        <MoreHorizontalIcon />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-36">
+                        <DropdownMenuItem onClick={() => chatActions.onRename(item)}>
+                          <PencilIcon />
+                          Rename…
+                        </DropdownMenuItem>
+                        <DropdownMenuItem variant="destructive" onClick={() => chatActions.onDelete(item)}>
+                          <Trash2Icon />
+                          Delete…
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
                   {onOpenOverrides && (
                     <Button type="button" variant="outline" size="xs" onClick={onOpenOverrides}>
                       <ScaleIcon data-icon="inline-start" />
@@ -926,6 +1118,8 @@ export function ChatThread({
         </div>
       </div>
       )}
+      </div>
+      {canExport && <PrintableMemo item={item} includePrivacy={includePrivacy} />}
     </div>
   );
 }

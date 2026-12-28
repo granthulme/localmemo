@@ -28,6 +28,8 @@ The AI-reader simulation used to evaluate the memos (reader loop, graders, promp
 | `hardware.py` | Recommends `qwen3.5:9b`, `qwen3.5:4b` or none from the GPU or memory (NVIDIA VRAM, Apple Silicon unified memory, system RAM), and checks that a pulled model sits fully in GPU memory at the app's context size. |
 | `extract_docs.py` | Re-extracts the committed public-law text (`documents/.extracted/`) from the original PDF/XML files. Not needed on a fresh clone. |
 | `explorer.py` | Override Explorer data: flattens a map's modifiers (`maps/<doc>.json` or a client matter's `map.json`) into pairs with a location for each quote (a section label from the committed index for public law; a file and line for a matter, found at read time), a verified flag, the kind grouped as override, limit, delay or other, and the source text around a quote. Read-only; never calls Savant. |
+| `export_memo.py` | Standard-library-only memo export to standalone Markdown (`.md`) and OOXML Word (`.docx`), plus single-source verification & optional privacy footer formatting (`build_footer`). Strips internal links cleanly and preserves user-typed text literally. |
+| `search_runs.py` | Local full-text and citation search over saved workspace research memos (`runs/*-chat` and `runs/*-memo-dialogue`), decoding URL-encoded `#src=` keys, matching citations at key boundaries, resolving live matter names with deleted-matter snapshot fallback, and returning plain `{before, match, after}` snippets. |
 
 ## Research Runners
 

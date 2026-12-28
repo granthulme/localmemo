@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ActiveJobView } from "@/components/ActiveJobView";
 import { AskChatView } from "@/components/AskChatView";
+import { DeleteChatDialog, RenameChatDialog } from "@/components/ChatActionDialogs";
+import type { ChatActions, ChatRef } from "@/components/ChatRow";
 import { ChatHeader } from "@/components/ChatHeader";
 import { ChatSidebar } from "@/components/ChatSidebar";
 import { ChatThread } from "@/components/ChatThread";
@@ -22,6 +24,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   cancelJob,
+  deleteChat,
   DOC_SHORT_NAMES,
   fetchActiveJobs,
   fetchDemoAnswers,
@@ -29,6 +32,7 @@ import {
   fetchItem,
   fetchJob,
   fetchRuns,
+  renameChat,
   RequestError,
 } from "@/lib/api";
 import {
@@ -689,6 +693,38 @@ export function App() {
     },
   };
 
+  const [renamingChat, setRenamingChat] = React.useState<ChatRef | null>(null);
+  const [deletingChat, setDeletingChat] = React.useState<ChatRef | null>(null);
+  const chatActions: ChatActions = { onRename: setRenamingChat, onDelete: setDeletingChat };
+
+  const handleRenameChat = async (chat: ChatRef, title: string) => {
+    const saved = await renameChat(chat.run, chat.model, chat.id, title);
+    void queryClient.invalidateQueries({ queryKey: ["runs"] });
+    void queryClient.invalidateQueries({ queryKey: ["item", "workspace", chat.run, chat.model, chat.id] });
+    void queryClient.invalidateQueries({ queryKey: ["search"] });
+    toast.success(saved.title ? `Renamed to "${saved.title}".` : "The chat uses its question as the title again.");
+  };
+
+  const handleDeleteChat = async (chat: ChatRef) => {
+    let warning: string | null = null;
+    try {
+      await deleteChat(chat.run, chat.model, chat.id);
+    } catch (err) {
+      // Off the list, with some files left for the next start: the chat is gone all the same.
+      if (!(err instanceof RequestError && err.removedFromList)) throw err;
+      warning = err.message;
+    }
+    const open = routeNow.current.item;
+    if (open && open.run === chat.run && open.model === chat.model && open.id === chat.id) {
+      updateRoute(() => ({ scope: "workspace", mode: "ask", item: null, tab: null, src: null }));
+    }
+    void queryClient.invalidateQueries({ queryKey: ["runs"] });
+    void queryClient.invalidateQueries({ queryKey: ["search"] });
+    queryClient.removeQueries({ queryKey: ["item", "workspace", chat.run, chat.model, chat.id] });
+    if (warning) toast.warning(warning);
+    else toast.success("Deleted the chat from this machine.");
+  };
+
   const sampleItems = React.useMemo(() => dedupeRecentItems(allItems, 3), [allItems]);
   const resolveDocName = React.useMemo(() => makeDocNameResolver(allMatters, DOC_SHORT_NAMES), [allMatters]);
 
@@ -916,7 +952,10 @@ export function App() {
   const currentChatKey = item ? chatKey(item.run, item.model, item.id) : null;
   const followUpCallbacks = React.useMemo(
     () => ({
-      onRefresh: () => void itemQuery.refetch(),
+      onRefresh: () => {
+        void itemQuery.refetch();
+        void queryClient.invalidateQueries({ queryKey: ["search"] });
+      },
       onActiveJobsChange: invalidateActiveJobs,
       onFollowUpStarted: (chat: { run: string; model: string; id: string }) => {
         invalidateActiveJobs();
@@ -953,7 +992,7 @@ export function App() {
 
   return (
     <TooltipProvider delay={200}>
-      <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+      <div data-print-root className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
         {showLaunch && (
           <LaunchScreen
             onWorkspace={dismissLaunch}
@@ -994,6 +1033,7 @@ export function App() {
             onOpenNewMatter={() => handleOpenNewMatter()}
             onSelectMatter={handleSelectMatter}
             matterActions={matterActions}
+            chatActions={chatActions}
             onSelectItem={handleSelectItem}
             resolveDocName={resolveDocName}
             onCollapse={() => setSidebarOpen(false)}
@@ -1001,12 +1041,15 @@ export function App() {
         )}
 
         {/* Center Workspace */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div data-print-root className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {scope === "demo" && (
-            <DemoBanner onExit={() => switchScope("workspace")} />
+            <div data-print-hide className="shrink-0">
+              <DemoBanner onExit={() => switchScope("workspace")} />
+            </div>
           )}
           {envQuery.isSuccess && envQuery.data.restart_needed !== false && (
             <div
+              data-print-hide
               role="status"
               className="flex min-h-8 shrink-0 items-center border-b border-egress-border bg-egress-subtle px-4 py-1 text-xs text-egress"
             >
@@ -1110,6 +1153,8 @@ export function App() {
               followUpCallbacks={followUpCallbacks}
               cancellingJobIds={cancellingJobIds}
               onCancelJob={handleCancelJob}
+              scope={scope}
+              chatActions={chatActions}
             />
           ) : (
             <AskChatView
@@ -1162,6 +1207,9 @@ export function App() {
           onRename={(id, name) => updateMatter(id, { name })}
         />
         <DeleteMatterDialog matter={deleting} onClose={() => setDeleting(null)} onDelete={handleDeleteMatter} />
+
+        <RenameChatDialog chat={renamingChat} onClose={() => setRenamingChat(null)} onRename={handleRenameChat} />
+        <DeleteChatDialog chat={deletingChat} onClose={() => setDeletingChat(null)} onDelete={handleDeleteChat} />
 
         {scope === "workspace" && (
           <MatterDialog
