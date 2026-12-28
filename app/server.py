@@ -19,8 +19,8 @@ import argparse
 import importlib
 import json
 import os
-import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -132,7 +132,15 @@ _REF_KEY = re.compile(r"^(D\d+:(?:Schedule|Annexure|Appendix) [A-Z0-9]+|D\d+(?::
 def normalize_ref_key(inner: str) -> str:
     m = _REF_KEY.match(inner)
     return re.sub(r"^ss ", "s ", m.group(1)) if m else inner
+
+
 _jobs: dict[str, dict] = {}
+# Lock order: _chat_lock, then _jobs_lock. Never take either while holding a job's "cond".
+_jobs_lock = threading.Lock()
+TERMINAL_STATUSES = ("done", "error", "cancelled")
+RESEARCH_KINDS = ("ask", "followup")       # the jobs that share the one research slot and can be cancelled
+JOB_TTL_SECONDS = 3600
+MAX_FINISHED_JOBS = 100
 
 
 MATTER_PREFIX = "matter:"
@@ -315,12 +323,14 @@ def item_detail(run: str, model: str, qid: str, scope: str = "workspace") -> dic
     if scope != "demo" and _is_chat(run) and (folder / "state.json").exists():
         st = chat.load_state(folder)
         first = st["sections"][0].get("build", {}) if st.get("sections") else {}
+        with _chat_lock:
+            active = _chat_active.get(str(folder.resolve()))
         return {**base, "kind": "chat", "memo": chat.first_memo(folder, st),
                 "memo_full": (folder / "memo.md").read_text(encoding="utf-8"),
                 "build": {k: first.get(k) for k in ("listing", "seconds", "calls", "sections_read", "timed_out")
                           if k in first},
                 "units": chat.units(st), "readers": {}, "followups": chat.read_followups(folder),
-                "active_job": _chat_active.get(str(folder.resolve())), "sent_total": 0,
+                "active_job": active, "sent_total": 0,
                 "followup_hint": chat.FOLLOWUP_HINT}
     memo = (folder / "memo.md").read_text(encoding="utf-8")
     result = load_results(run, scope).get((model, qid), {})
@@ -435,42 +445,97 @@ def _model_folder(model_name: str) -> str:
     return model_name.replace(":", "_").replace("/", "_")
 
 
+_chat_active: dict[str, str] = {}      # chat folder -> running follow-up job id
+_research_active: str | None = None    # the one ask or follow-up running
+_chat_lock = threading.Lock()          # guards both
+
+
+def _claim_research_slot(kind: str, meta: dict, chat_key: str | None = None) -> tuple[str, dict, callable]:
+    """Create and register a research job, or raise 409 naming the one already running."""
+    global _research_active
+    with _chat_lock:
+        busy_id = _research_active or (_chat_active.get(chat_key) if chat_key else None)
+        if busy_id:
+            with _jobs_lock:
+                busy = _jobs.get(busy_id)
+            raise ChatError(HTTPStatus.CONFLICT, "research is already running", job=busy_id,
+                            kind=busy["kind"] if busy else None, meta=busy["meta"] if busy else {})
+        job_id, job, emit = _new_job(kind, meta)
+        _register_job(job)
+        _research_active = job_id
+        if chat_key is not None:
+            _chat_active[chat_key] = job_id
+    return job_id, job, emit
+
+
+def _release_research_slot(job_id: str, chat_key: str | None = None) -> None:
+    """Safe to call twice. Workers call it before their last event, so whoever sees that event can start
+    the next job at once."""
+    global _research_active
+    with _chat_lock:
+        if _research_active == job_id:
+            _research_active = None
+        if chat_key is not None and _chat_active.get(chat_key) == job_id:
+            del _chat_active[chat_key]
+
+
+def _remove_chat_folder(folder: Path) -> None:
+    """Remove a cancelled chat's unfinished folder, and its <model> and <run> folders if now empty."""
+    shutil.rmtree(folder, ignore_errors=True)
+    for parent in (folder.parent, folder.parent.parent):
+        try:
+            parent.rmdir()
+        except OSError:                # holds something else
+            return
+
+
 def start_job(doc_id: str, question: str, model_name: str, doc: rb.Doc | None = None) -> str:
     """A new chat: the local model builds the first memo. Nothing leaves this computer.
-    The document is loaded (and any refusal raised) before the job exists."""
+    Every refusal is raised before the job exists."""
     is_matter = doc_id.startswith(MATTER_PREFIX)
-    if doc is None and is_matter:
-        doc = get_doc(doc_id)
+    if doc is None:
+        if is_matter:
+            doc = get_doc(doc_id)
+        elif doc_id not in DOC_IDS:
+            raise ChatError(HTTPStatus.BAD_REQUEST, "choose a document")
     extra = matter_snapshot(doc_id) if is_matter else None
-    job_id, job, emit = _new_job()
-    _jobs[job_id] = job
+    doc_title = (extra.get("matter_title") or "Client matter") if is_matter else _doc_field(doc_id, "title")
+    job_id, job, emit = _claim_research_slot(
+        "ask", {"doc": doc_id, "doc_title": doc_title, "question": question, "model": model_name})
 
     def work():
+        folder: Path | None = None
         try:
             d = doc or get_doc(doc_id)
+            job["cancel_token"].check()
             run = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-chat"
             qid = f"live-{job_id}"
             folder = RUNS / run / _model_folder(model_name) / qid
             folder.mkdir(parents=True, exist_ok=True)
             model = _local_model(model_name)
             model.trace_path = folder / "trace.jsonl"
+            model.cancel_token = job["cancel_token"]
             emit("stage", stage="build", text=f"Local model {model_name} is sorting your question, then researching {d.title}")
             memo = chat.start(model, d, doc_id, question, folder, qid, model_name,
                               log=lambda t: emit("log", text=t), extra=extra)
             emit("stage", stage="memo", text=f"Memo ready: {len(memo):,} characters, {model.calls} local model "
                                              "calls. Nothing left this computer.")
+            _release_research_slot(job_id)
             emit("done", run=run, model=folder.parent.name, id=qid)
-        except Exception as e:  # report every failure to the page
+        except rl.CancelledError:
+            if folder is not None and folder.exists():
+                _remove_chat_folder(folder)
+            _release_research_slot(job_id)
+            emit("cancelled", text="Research cancelled.")
+        except Exception as e:  # report every failure to the page; the folder keeps its trace
+            _release_research_slot(job_id)
             emit("error", text=f"{type(e).__name__}: {e}")
         finally:
-            job["done"] = True
+            _release_research_slot(job_id)
+            _finish_job(job)
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
-
-
-_chat_active: dict[str, str] = {}      # chat folder -> running follow-up job id
-_chat_lock = threading.Lock()
 
 
 class ChatError(Exception):
@@ -504,20 +569,20 @@ def start_followup(run: str, model_folder: str, qid: str, message: str) -> str:
     if not is_doc_handle(doc_id):
         raise ChatError(HTTPStatus.BAD_REQUEST, "this chat's document is not available")
     # A matter's refusals (deleted, stale, damaged) come back before any job exists.
-    doc = get_doc(doc_id) if doc_id.startswith(MATTER_PREFIX) else None
+    is_matter = doc_id.startswith(MATTER_PREFIX)
+    doc = get_doc(doc_id) if is_matter else None
+    doc_title = _matter_detail(q)["doc_title"] if is_matter else _doc_field(doc_id, "title")
     key = str(folder)
-    with _chat_lock:
-        if key in _chat_active:
-            raise ChatError(HTTPStatus.CONFLICT, "a follow-up is already running", job=_chat_active[key])
-        job_id, job, emit = _new_job()
-        _jobs[job_id] = job
-        _chat_active[key] = job_id
+    job_id, job, emit = _claim_research_slot(
+        "followup", {"run": run, "model": model_folder, "id": qid, "doc": doc_id, "doc_title": doc_title,
+                     "message": message}, chat_key=key)
 
     def work():
         try:
             model_name = q.get("model") or config.local_model()
             model = _local_model(model_name)
             model.trace_path = folder / "trace.jsonl"
+            model.cancel_token = job["cancel_token"]
             d = doc or get_doc(doc_id)
             kind = "documents" if chat.documents_asked(d, message) is not None else chat.classify(d, message)[0]
             emit("stage", stage="followup", route=kind,
@@ -526,13 +591,17 @@ def start_followup(run: str, model_folder: str, qid: str, message: str) -> str:
                        else f"Local model {model_name} is sorting your follow-up, then researching it"))
             entry = chat.followup(model, d, folder, message, log=lambda t: emit("log", text=t))
             emit("followup", entry=entry)
+            _release_research_slot(job_id, key)
             emit("done", run=run, model=model_folder, id=qid)
+        except rl.CancelledError:          # raised before chat.followup changes any of the chat's files
+            _release_research_slot(job_id, key)
+            emit("cancelled", text="Follow-up cancelled.")
         except Exception as e:  # noqa: BLE001
+            _release_research_slot(job_id, key)
             emit("error", text=f"{type(e).__name__}: {e}")
         finally:
-            with _chat_lock:
-                _chat_active.pop(key, None)
-            job["done"] = True
+            _release_research_slot(job_id, key)
+            _finish_job(job)
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
@@ -551,8 +620,8 @@ def start_pull(model_name: str, opener=None) -> str:
     with _pull_lock:
         if _pull["job"]:
             raise ChatError(HTTPStatus.CONFLICT, "a download is already running", job=_pull["job"])
-        job_id, job, emit = _new_job()
-        _jobs[job_id] = job
+        job_id, job, emit = _new_job("pull", {"model": model_name})
+        _register_job(job)
         _pull["job"] = job_id
     opener = opener or urllib.request.urlopen
 
@@ -585,7 +654,7 @@ def start_pull(model_name: str, opener=None) -> str:
         finally:
             with _pull_lock:
                 _pull["job"] = None
-            job["done"] = True
+            _finish_job(job)
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
@@ -636,8 +705,8 @@ def start_ocr_install() -> str:
     with _ocr_install_lock:
         if _ocr_install["job"]:
             raise ChatError(HTTPStatus.CONFLICT, "OCR is already being installed", job=_ocr_install["job"])
-        job_id, job, emit = _new_job()
-        _jobs[job_id] = job
+        job_id, job, emit = _new_job("ocr")
+        _register_job(job)
         _ocr_install["job"] = job_id
 
     def work():
@@ -675,7 +744,7 @@ def start_ocr_install() -> str:
         finally:
             with _ocr_install_lock:
                 _ocr_install["job"] = None
-            job["done"] = True
+            _finish_job(job)
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
@@ -685,16 +754,118 @@ def ocr_setup_status() -> dict:
     return {**ocr.status(), "active_job": _ocr_install["job"]}
 
 
-def _new_job() -> tuple[str, dict, callable]:
+def _new_job(kind: str = "other", meta: dict | None = None) -> tuple[str, dict, callable]:
+    """A job in memory only: _register_job() makes it visible, once nothing can refuse it any more.
+    job["cond"] guards the job's fields and wakes every page that follows its events."""
     job_id = uuid.uuid4().hex[:12]
-    job = {"id": job_id, "events": queue.Queue(), "history": [], "done": False}
+    job = {"id": job_id,
+           "kind": kind,                 # ask | followup | map | send | pull | ocr | other
+           "status": "running",          # running | cancelling | done | error | cancelled
+           "created_at": time.time(), "finished_at": None, "meta": dict(meta or {}),
+           "result": None,               # done: {"run", "model", "id"} of the chat
+           "error": None,                # error: its text
+           "cancel_token": rl.CancelToken(), "cond": threading.Condition(), "history": [], "done": False}
 
     def emit(kind: str, **data):
-        ev = {"t": round(time.time(), 2), "kind": kind, **data}
-        job["history"].append(ev)
-        job["events"].put(ev)
+        with job["cond"]:
+            job["history"].append({"t": round(time.time(), 2), "kind": kind, **data})
+            if kind in TERMINAL_STATUSES and job["status"] not in TERMINAL_STATUSES:
+                job["status"] = kind
+                if kind == "done" and all(k in data for k in ("run", "model", "id")):
+                    job["result"] = {k: data[k] for k in ("run", "model", "id")}
+                elif kind == "error":
+                    job["error"] = str(data.get("text") or "")
+            job["cond"].notify_all()
 
     return job_id, job, emit
+
+
+def _prune_jobs() -> None:
+    """Forget finished jobs: the old ones, then the oldest beyond a cap. Call with _jobs_lock held."""
+    finished = sorted((j for j in _jobs.values() if j["done"]), key=lambda j: j["finished_at"])
+    cutoff, extra = time.time() - JOB_TTL_SECONDS, len(finished) - MAX_FINISHED_JOBS
+    for i, j in enumerate(finished):
+        if i < extra or j["finished_at"] < cutoff:
+            del _jobs[j["id"]]
+
+
+def _register_job(job: dict) -> None:
+    with _jobs_lock:
+        _prune_jobs()
+        _jobs[job["id"]] = job
+
+
+def _finish_job(job: dict) -> None:
+    """The worker has ended, after its last event. A job that ended without a terminal event (a prepared
+    review) counts as done; its history is left as it is."""
+    with job["cond"]:
+        job["finished_at"] = time.time()
+        job["done"] = True
+        if job["status"] not in TERMINAL_STATUSES:
+            job["status"] = "done"
+        job["cond"].notify_all()
+
+
+def active_jobs() -> list[dict]:
+    """The running asks and follow-ups, newest first."""
+    with _jobs_lock:
+        jobs = [j for j in _jobs.values() if j["kind"] in RESEARCH_KINDS]
+    out = []
+    for j in jobs:
+        with j["cond"]:
+            if j["status"] not in TERMINAL_STATUSES:
+                out.append({k: j[k] for k in ("id", "kind", "status", "created_at", "meta")})
+    return sorted(out, key=lambda j: j["created_at"], reverse=True)
+
+
+def job_snapshot(job_id: str) -> dict:
+    """One job as it stands. A finished ask is still found on disk after it is forgotten here (or after a
+    restart). KeyError when there is neither."""
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+    if job is not None:
+        with job["cond"]:
+            return {**{k: job[k] for k in ("id", "kind", "status", "created_at", "finished_at", "meta", "result",
+                                           "error")}, "events_count": len(job["history"])}
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id):
+        raise KeyError(job_id)
+    memos = sorted(RUNS.glob(f"*-chat/*/live-{job_id}/memo.md"), reverse=True)
+    if not memos:
+        raise KeyError(job_id)
+    folder = memos[0].parent
+    q = _live_question(folder) or {}
+    doc_id, finished = q.get("doc"), memos[0].stat().st_mtime
+    if isinstance(doc_id, str) and doc_id.startswith(MATTER_PREFIX):
+        title = _matter_detail(q)["doc_title"]
+    else:
+        title = _doc_field(doc_id, "title") if doc_id in DOC_IDS else doc_id
+    try:
+        created = datetime.fromisoformat(q["created"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        created = finished
+    return {"id": job_id, "kind": "ask", "status": "done", "created_at": created, "finished_at": finished,
+            "meta": {"doc": doc_id, "doc_title": title, "question": q.get("question", ""), "model": q.get("model")},
+            "result": {"run": folder.parent.parent.name, "model": folder.parent.name, "id": folder.name},
+            "error": None, "events_count": 0}
+
+
+def cancel_job(job_id: str) -> tuple[dict, HTTPStatus]:
+    """Ask a research job to stop. It ends with a "cancelled" event, unless its memo was already being
+    written: then it ends "done"."""
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+    if job is None:
+        raise ChatError(HTTPStatus.NOT_FOUND, "not found")
+    if job["kind"] not in RESEARCH_KINDS:
+        raise ChatError(HTTPStatus.CONFLICT, "this job cannot be cancelled")
+    with job["cond"]:
+        if job["status"] in TERMINAL_STATUSES:
+            return {"id": job_id, "status": job["status"]}, HTTPStatus.OK
+        first = job["status"] == "running"
+        job["status"] = "cancelling"
+    if first:
+        job["cancel_token"].cancel()
+    return {"id": job_id, "status": "cancelling"}, HTTPStatus.ACCEPTED
 
 
 def _savant_client():
@@ -707,15 +878,15 @@ def _savant_client():
 
 def start_map_job(matter_id: str) -> str:
     """Prepare: redact and check on this machine, then wait for approval. Never calls Savant."""
-    job_id, job, emit = _new_job()
+    job_id, job, emit = _new_job("map", {"matter": matter_id})
     matters.begin_map(matter_id, job_id)          # raises MatterError on 400/404/409
-    _jobs[job_id] = job
+    _register_job(job)
 
     def work():
         try:
             matters.run_prepare(matter_id, emit, NAMES_MODEL_FACTORY or matters.ollama_names_model)
         finally:
-            job["done"] = True
+            _finish_job(job)
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
@@ -723,9 +894,9 @@ def start_map_job(matter_id: str) -> str:
 
 def start_send_job(matter_id: str, review_id) -> str:
     """Send exactly the approved preparation to Savant."""
-    job_id, job, emit = _new_job()
+    job_id, job, emit = _new_job("send", {"matter": matter_id})
     rev = matters.begin_send(matter_id, job_id, review_id)   # the approval binding; raises 400/404/409
-    _jobs[job_id] = job
+    _register_job(job)
 
     def work():
         try:
@@ -739,7 +910,7 @@ def start_send_job(matter_id: str, review_id) -> str:
                 return
             matters.run_send(matter_id, rev, emit, client)
         finally:
-            job["done"] = True
+            _finish_job(job)
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
@@ -882,6 +1053,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._get_document()
             if parts[1] == "jobs" and len(parts) == 4 and parts[3] == "events":
                 return self._stream(parts[2])
+            if parts[1:] == ["jobs", "active"]:
+                return self._json({"jobs": active_jobs()})
+            if parts[1] == "jobs" and len(parts) == 3:
+                return self._json(job_snapshot(parts[2]))
         except SourceUnavailable as e:
             return self._json({"error": str(e)}, HTTPStatus.NOT_FOUND)
         except KeyError:
@@ -1043,6 +1218,8 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in path.split("/") if p]
         if route is None and len(parts) == 6 and parts[:2] == ["api", "chat"] and parts[5] == "followup":
             route = lambda: self._post_followup(*parts[2:5])  # noqa: E731
+        if route is None and len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel":
+            route = lambda: self._post_cancel(parts[2])  # noqa: E731
         if route is None and len(parts) == 4 and parts[:2] == ["api", "matters"]:
             route = {"files": lambda: self._post_files(parts[2]), "map": lambda: self._post_map(parts[2]),
                      "questions": lambda: self._json(
@@ -1224,6 +1401,11 @@ class Handler(BaseHTTPRequestHandler):
         job = start_followup(run, model, qid, str(body.get("message") or ""))
         return self._json({"job": job}, HTTPStatus.ACCEPTED)
 
+    def _post_cancel(self, job_id: str):
+        n = self._content_length(MAX_JSON_BYTES) if self.headers.get("Content-Length") else 0
+        self._read_exact(n)                      # read so the connection stays in step; never used
+        return self._json(*cancel_job(job_id))
+
     def _post_pull(self):
         body = self._read_json_body()
         job = start_pull(str(body.get("model") or ""))
@@ -1288,27 +1470,37 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": e.message}, e.status)
 
     def _stream(self, job_id: str):
-        job = _jobs.get(job_id)
+        """A job's events from the start, or after Last-Event-ID, which the browser sends when it reconnects.
+        Any number of pages may follow one job."""
+        with _jobs_lock:
+            job = _jobs.get(job_id)
         if not job:
             raise KeyError(job_id)
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        sent = 0
+        last = self.headers.get("Last-Event-ID") or ""
+        sent = int(last) + 1 if re.fullmatch(r"[0-9]{1,9}", last) else 0
         try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
             while True:
-                while sent < len(job["history"]):
-                    self.wfile.write(f"data: {json.dumps(job['history'][sent])}\n\n".encode("utf-8"))
-                    sent += 1
-                self.wfile.flush()
-                if job["done"] and sent >= len(job["history"]):
-                    return
-                try:
-                    job["events"].get(timeout=15)
-                except queue.Empty:
+                with job["cond"]:
+                    sent = min(sent, len(job["history"]))
+                    if sent >= len(job["history"]) and not job["done"]:
+                        job["cond"].wait(timeout=15)
+                    batch, done = job["history"][sent:], job["done"]
+                # Written without the lock: a stalled page must never hold up the worker or a cancel.
+                if batch:
+                    self.wfile.write("".join(f"id: {n}\ndata: {json.dumps(ev)}\n\n"
+                                             for n, ev in enumerate(batch, sent)).encode("utf-8"))
+                    self.wfile.flush()
+                    sent += len(batch)
+                elif not done:
                     self.wfile.write(b": keep-alive\n\n")
-        except (BrokenPipeError, ConnectionResetError):
+                    self.wfile.flush()
+                if done:                       # set only after the last event, so the batch held them all
+                    return
+        except OSError:                        # the page went away
             return
 
 

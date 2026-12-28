@@ -1,6 +1,7 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { ActiveJobView } from "@/components/ActiveJobView";
 import { AskChatView } from "@/components/AskChatView";
 import { ChatHeader } from "@/components/ChatHeader";
 import { ChatSidebar } from "@/components/ChatSidebar";
@@ -19,7 +20,26 @@ import { MatterDialog } from "@/components/MatterDialog";
 import { SettingsView } from "@/components/SettingsView";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { DOC_SHORT_NAMES, fetchDemoAnswers, fetchEnv, fetchItem, fetchRuns } from "@/lib/api";
+import {
+  cancelJob,
+  DOC_SHORT_NAMES,
+  fetchActiveJobs,
+  fetchDemoAnswers,
+  fetchEnv,
+  fetchItem,
+  fetchJob,
+  fetchRuns,
+  RequestError,
+} from "@/lib/api";
+import {
+  chatKey,
+  endedJobsNeedingNotice,
+  isViewingJob,
+  jobChatKey,
+  type ActiveJob,
+  type BusyJobRef,
+  type ViewingTarget,
+} from "@/lib/activeJobs";
 import {
   buildHash,
   parseHash,
@@ -112,6 +132,15 @@ export function App() {
   const [composerMatterId, setComposerMatterId] = React.useState<string | null>(
     null
   );
+  const [askDraft, setAskDraft] = React.useState("");
+  const [followupDrafts, setFollowupDrafts] = React.useState<Record<string, string>>({});
+  const [cancellingJobIds, setCancellingJobIds] = React.useState<Set<string>>(() => new Set());
+  const handledJobIdsRef = React.useRef<Set<string>>(new Set());
+  const prevActiveJobsRef = React.useRef<ActiveJob[]>([]);
+  const askDraftRef = React.useRef(askDraft);
+  askDraftRef.current = askDraft;
+  const allMattersRef = React.useRef<Matter[]>(allMatters);
+  allMattersRef.current = allMatters;
   const [matterDialogOpen, setMatterDialogOpen] = React.useState(false);
   const [dialogPrefillFiles, setDialogPrefillFiles] = React.useState<File[]>(
     []
@@ -165,6 +194,21 @@ export function App() {
     queryFn: fetchEnv,
     refetchOnWindowFocus: "always", // restart_needed changes while the page is open
   });
+
+  const activeJobsQuery = useQuery({
+    queryKey: ["active-jobs"],
+    queryFn: fetchActiveJobs,
+    enabled: scope === "workspace",
+    staleTime: 0,
+    refetchOnWindowFocus: "always",
+    refetchInterval: (q) => (q.state.data?.jobs.length ? 3000 : false),
+  });
+  const activeJobs = React.useMemo(
+    () => (scope === "workspace" ? (activeJobsQuery.data?.jobs ?? []) : []),
+    [scope, activeJobsQuery.data]
+  );
+  const activeJobsRef = React.useRef<ActiveJob[]>(activeJobs);
+  activeJobsRef.current = activeJobs;
 
   const itemQuery = useQuery({
     queryKey: [
@@ -364,6 +408,130 @@ export function App() {
     [openMatterRoute]
   );
 
+  const openChatItem = React.useCallback(
+    (run: string, model: string, id: string) => {
+      setViewingMatterId(null);
+      updateRoute(() => ({
+        scope: "workspace",
+        mode: "replay",
+        item: { run, model, id },
+        tab: null,
+        src: null,
+      }));
+    },
+    [updateRoute]
+  );
+
+  const openJobRoute = React.useCallback(
+    (jobId: string) => {
+      setViewingMatterId(null);
+      updateRoute(() => ({
+        scope: "workspace",
+        mode: "replay",
+        item: null,
+        tab: null,
+        src: null,
+        job: jobId,
+      }));
+    },
+    [updateRoute]
+  );
+
+  const handleSelectActiveJob = React.useCallback(
+    (job: BusyJobRef) => {
+      setViewingMatterId(null);
+      if (jobChatKey(job) !== null) {
+        const { run, model, id } = job.meta!;
+        openChatItem(run!, model!, id!);
+      } else {
+        openJobRoute(job.id);
+      }
+    },
+    [openChatItem, openJobRoute]
+  );
+
+  const invalidateActiveJobs = React.useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ["active-jobs"] });
+  }, [queryClient]);
+
+  const markJobHandled = React.useCallback((jobId: string) => {
+    handledJobIdsRef.current.add(jobId);
+  }, []);
+
+  const isJobHandled = React.useCallback((jobId: string) => {
+    return handledJobIdsRef.current.has(jobId);
+  }, []);
+
+  const setJobCancelling = React.useCallback((jobId: string, on: boolean) => {
+    setCancellingJobIds((prev) => {
+      const has = prev.has(jobId);
+      if (has === on) return prev;
+      const next = new Set(prev);
+      if (on) next.add(jobId);
+      else next.delete(jobId);
+      return next;
+    });
+  }, []);
+
+  const setFollowupDraftForChat = React.useCallback(
+    (key: string, update: (current: string) => string) => {
+      setFollowupDrafts((prev) => {
+        const current = prev[key] ?? "";
+        const next = update(current);
+        if (next === current) return prev;
+        if (!next) {
+          const copy = { ...prev };
+          delete copy[key];
+          return copy;
+        }
+        return { ...prev, [key]: next };
+      });
+    },
+    []
+  );
+
+  const handleEditAndAskAgain = React.useCallback(
+    (doc: string | undefined, question: string) => {
+      const matterId = doc
+        ? (allMattersRef.current.find((m) => matterHandle(m) === doc)?.id ?? null)
+        : null;
+      setViewingMatterId(null);
+      updateRoute(() => ({
+        scope: "workspace",
+        mode: "ask",
+        item: null,
+        tab: null,
+        src: null,
+      }));
+      const current = askDraftRef.current.trim();
+      if (!current || current === question.trim()) {
+        setAskDraft(question);
+        setComposerMatterId(matterId);
+      } else {
+        toast("You already have a draft question", {
+          action: {
+            label: "Replace draft",
+            onClick: () => {
+              setAskDraft(question);
+              setComposerMatterId(matterId);
+            },
+          },
+        });
+      }
+    },
+    [updateRoute]
+  );
+
+  const handleJobStarted = React.useCallback(
+    (jobId: string, opts: { navigate: boolean }) => {
+      invalidateActiveJobs();
+      if (opts.navigate) {
+        openJobRoute(jobId);
+      }
+    },
+    [invalidateActiveJobs, openJobRoute]
+  );
+
   const handleStartResearchInMatter = React.useCallback(
     (matter: Matter) => {
       setComposerMatterId(matter.id);
@@ -555,16 +723,220 @@ export function App() {
   const overridesMatter =
     item?.kind === "chat" ? allMatters.find((m) => m.hasMap && matterHandle(m) === item.doc) : undefined;
 
-  const activeView: "ask" | "replay" | "matter" | "settings" | "demo" =
+  const activeView: "ask" | "replay" | "matter" | "settings" | "demo" | "job" =
     viewingMatter
       ? "matter"
       : route.mode === "settings"
         ? "settings"
-        : route.mode === "replay" && Boolean(route.item)
-          ? "replay"
-          : scope === "demo"
-            ? "demo"
-            : "ask";
+        : scope === "workspace" && Boolean(route.job)
+          ? "job"
+          : route.mode === "replay" && Boolean(route.item)
+            ? "replay"
+            : scope === "demo"
+              ? "demo"
+              : "ask";
+
+  const viewingRef = React.useRef<ViewingTarget>({
+    activeView,
+    jobId: route.job ?? null,
+    item: route.item,
+  });
+  viewingRef.current = {
+    activeView,
+    jobId: route.job ?? null,
+    item: route.item,
+  };
+
+  const settleEndedJob = React.useCallback(
+    async (job: ActiveJob) => {
+      if (isViewingJob(job, viewingRef.current)) return;
+      if (isJobHandled(job.id)) return;
+      markJobHandled(job.id);
+      setJobCancelling(job.id, false);
+
+      try {
+        const snapshot = await fetchJob(job.id);
+        const meta = { ...job.meta, ...snapshot.meta };
+        if (job.kind === "ask") {
+          if (snapshot.status === "done" && snapshot.result) {
+            const { run, model, id } = snapshot.result;
+            void queryClient.invalidateQueries({ queryKey: ["runs"] });
+            toast.success("Research memo ready", {
+              action: {
+                label: "Open memo",
+                onClick: () => openChatItem(run, model, id),
+              },
+            });
+          } else if (snapshot.status === "error") {
+            const q = meta.question ?? "";
+            const preview = q.length > 80 ? `${q.slice(0, 80)}…` : q;
+            toast.error(snapshot.error || (preview ? `Research failed: ${preview}` : "Research failed"), {
+              action: q
+                ? {
+                    label: "Edit & ask again",
+                    onClick: () => handleEditAndAskAgain(meta.doc, q),
+                  }
+                : undefined,
+            });
+          } else if (snapshot.status === "cancelled") {
+            const q = meta.question ?? "";
+            toast("Research cancelled", {
+              action: q
+                ? {
+                    label: "Edit & ask again",
+                    onClick: () => handleEditAndAskAgain(meta.doc, q),
+                  }
+                : undefined,
+            });
+          }
+        } else {
+          const { run, model, id, message } = meta;
+          const ownerKey = run && model && id ? chatKey(run, model, id) : null;
+          if (run && model && id) {
+            void queryClient.invalidateQueries({ queryKey: ["item", "workspace", run, model, id] });
+          }
+          const openAction =
+            run && model && id
+              ? { label: "Open chat", onClick: () => openChatItem(run, model, id) }
+              : undefined;
+          if (snapshot.status === "done") {
+            toast.success("Follow-up ready", { action: openAction });
+          } else if (snapshot.status === "error" || snapshot.status === "cancelled") {
+            if (ownerKey && message) {
+              setFollowupDraftForChat(ownerKey, (cur) => (cur.trim() ? cur : message));
+            }
+            if (snapshot.status === "error") {
+              toast.error(snapshot.error || "Follow-up failed", { action: openAction });
+            } else {
+              toast("Follow-up cancelled", { action: openAction });
+            }
+          }
+        }
+      } catch (err) {
+        if (err instanceof RequestError && err.status === 404) {
+          if (job.kind === "followup") {
+            const { run, model, id, message } = job.meta;
+            if (run && model && id) {
+              if (message) {
+                setFollowupDraftForChat(chatKey(run, model, id), (cur) => (cur.trim() ? cur : message));
+              }
+              void queryClient.invalidateQueries({ queryKey: ["item", "workspace", run, model, id] });
+            }
+            toast.error("Research interrupted — the server may have restarted");
+          } else {
+            const q = job.meta.question ?? "";
+            toast.error("Research interrupted — the server may have restarted", {
+              action: q
+                ? {
+                    label: "Edit & ask again",
+                    onClick: () => handleEditAndAskAgain(job.meta.doc, q),
+                  }
+                : undefined,
+            });
+          }
+        }
+      }
+    },
+    [
+      handleEditAndAskAgain,
+      isJobHandled,
+      markJobHandled,
+      openChatItem,
+      queryClient,
+      setFollowupDraftForChat,
+      setJobCancelling,
+    ]
+  );
+
+  const handleCancelJob = React.useCallback(
+    async (jobId: string) => {
+      setJobCancelling(jobId, true);
+      const findKnown = () =>
+        activeJobsRef.current.find((j) => j.id === jobId) ??
+        prevActiveJobsRef.current.find((j) => j.id === jobId);
+      try {
+        const res = await cancelJob(jobId);
+        if (res.status === "cancelling") {
+          invalidateActiveJobs();
+          return;
+        }
+        setJobCancelling(jobId, false);
+        invalidateActiveJobs();
+        const known = findKnown();
+        if (known) void settleEndedJob(known);
+      } catch (err) {
+        setJobCancelling(jobId, false);
+        if (err instanceof RequestError && err.status === 404) {
+          invalidateActiveJobs();
+          const known = findKnown();
+          if (known) void settleEndedJob(known);
+          return;
+        }
+        toast.error(err instanceof Error ? err.message : "Could not cancel research");
+      }
+    },
+    [invalidateActiveJobs, setJobCancelling, settleEndedJob]
+  );
+
+  React.useEffect(() => {
+    if (scope !== "workspace") {
+      prevActiveJobsRef.current = [];
+      return;
+    }
+    if (!activeJobsQuery.data) return;
+    const current = activeJobsQuery.data.jobs;
+    const ended = endedJobsNeedingNotice(
+      prevActiveJobsRef.current,
+      current,
+      handledJobIdsRef.current,
+      viewingRef.current
+    );
+    prevActiveJobsRef.current = current;
+    const runningIds = new Set(current.map((j) => j.id));
+    setCancellingJobIds((prev) => {
+      let changed = false;
+      for (const id of prev) {
+        if (!runningIds.has(id)) changed = true;
+      }
+      if (!changed) return prev;
+      return new Set([...prev].filter((id) => runningIds.has(id)));
+    });
+    for (const job of ended) {
+      void settleEndedJob(job);
+    }
+  }, [scope, activeJobsQuery.data, settleEndedJob]);
+
+  const viewingJob = activeView === "job" && route.job
+    ? activeJobs.find((j) => j.id === route.job) ?? null
+    : null;
+  const jobDocName = viewingJob
+    ? viewingJob.meta.doc_title || resolveDocName(viewingJob.meta.doc)
+    : null;
+
+  const currentChatKey = item ? chatKey(item.run, item.model, item.id) : null;
+  const followUpCallbacks = React.useMemo(
+    () => ({
+      onRefresh: () => void itemQuery.refetch(),
+      onActiveJobsChange: invalidateActiveJobs,
+      onFollowUpStarted: (chat: { run: string; model: string; id: string }) => {
+        invalidateActiveJobs();
+        void queryClient.invalidateQueries({ queryKey: ["item", "workspace", chat.run, chat.model, chat.id] });
+      },
+      markJobHandled,
+      isJobHandled,
+      onSetDraftForChat: setFollowupDraftForChat,
+      onOpenRunningJob: handleSelectActiveJob,
+    }),
+    [
+      handleSelectActiveJob,
+      invalidateActiveJobs,
+      isJobHandled,
+      itemQuery,
+      markJobHandled,
+      queryClient,
+      setFollowupDraftForChat,
+    ]
+  );
 
   // Hold the first paint until /api/env settles, so a launch screen never flashes over the workspace.
   const launchPending =
@@ -603,6 +975,11 @@ export function App() {
             isLoading={runsQuery.isLoading}
             error={runsQuery.error instanceof Error ? runsQuery.error : null}
             activeView={activeView}
+            activeJobs={activeJobs}
+            viewingJobId={route.job ?? null}
+            cancellingJobIds={cancellingJobIds}
+            onSelectActiveJob={handleSelectActiveJob}
+            onCancelJob={handleCancelJob}
             scope={scope}
             selectedItem={route.item}
             activeMatterId={viewingMatterId}
@@ -638,6 +1015,7 @@ export function App() {
           )}
           <ChatHeader
             activeView={activeView}
+            jobDocName={jobDocName}
             item={item}
             activeMatter={viewingMatter}
             sidebarOpen={sidebarOpen}
@@ -690,6 +1068,18 @@ export function App() {
               onStartResearchInMatter={handleStartResearchInMatter}
               onSelectItem={handleSelectItem}
             />
+          ) : activeView === "job" && route.job ? (
+            <ActiveJobView
+              jobId={route.job}
+              cancellingJobIds={cancellingJobIds}
+              onCancelJob={handleCancelJob}
+              onJobDone={handleJobDone}
+              onActiveJobsChange={invalidateActiveJobs}
+              markJobHandled={markJobHandled}
+              onEditAndAskAgain={handleEditAndAskAgain}
+              onNewResearch={handleNewResearch}
+              resolveDocName={resolveDocName}
+            />
           ) : activeView === "replay" && scope === "demo" ? (
             <DemoAnswerView
               question={answersQuery.data?.questions.find(
@@ -713,12 +1103,20 @@ export function App() {
               newResearchLabel={scope === "demo" ? "Demo examples" : "New research"}
               onOpenOverrides={overridesMatter ? () => handleOverrides(overridesMatter.id, true) : undefined}
               canFollowUp={scope === "workspace" && item?.kind === "chat"}
-              onRefresh={() => void itemQuery.refetch()}
+              draft={currentChatKey ? (followupDrafts[currentChatKey] ?? "") : ""}
+              onDraftChange={(text) => {
+                if (currentChatKey) setFollowupDraftForChat(currentChatKey, () => text);
+              }}
+              followUpCallbacks={followUpCallbacks}
+              cancellingJobIds={cancellingJobIds}
+              onCancelJob={handleCancelJob}
             />
           ) : (
             <AskChatView
               env={envQuery.data}
               localModel={settings.localModel}
+              question={askDraft}
+              onQuestionChange={setAskDraft}
               clientMatters={pinnedFirst(clientMatters.filter((m) => !m.archived))}
               publicAuthorities={publicAuthorities}
               selectedMatterId={composerMatterId}
@@ -727,10 +1125,14 @@ export function App() {
               sampleItems={sampleItems}
               resolveDocName={resolveDocName}
               onSelectSample={handleSelectItem}
-              onJobDone={handleJobDone}
+              onJobStarted={handleJobStarted}
+              onOpenRunningJob={handleSelectActiveJob}
               onOpenSetup={handleOpenSettings}
               onOpenMatter={handleOpenMatterById}
-              onAskRefused={() => void refreshMatters()}
+              onAskRefused={() => {
+                void refreshMatters();
+                invalidateActiveJobs();
+              }}
             />
           )}
         </div>

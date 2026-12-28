@@ -85,6 +85,16 @@ test("matter routes round trip in workspace", () => {
   assert.deepEqual(parseHash(h), s);
 });
 
+test("job routes round trip in workspace and do not exist in demo", () => {
+  const s = { scope: "workspace", mode: "replay", ...none, job: "0123456789ab" };
+  assert.equal(buildHash(s), "#job=0123456789ab");
+  assert.deepEqual(parseHash("#job=0123456789ab"), s);
+  assert.deepEqual(parseHash(buildHash({ ...s, job: "a/b c" })).job, "a/b c");
+  assert.deepEqual(parseHash("#job="), { scope: "workspace", mode: "replay", ...none });
+  assert.deepEqual(parseHash("#scope=demo&job=0123456789ab"), { scope: "demo", mode: "replay", ...none });
+  assert.equal(buildHash({ ...s, scope: "demo" }), "#scope=demo");
+});
+
 test("a matter's Override Explorer has its own address", () => {
   const s = { scope: "workspace", mode: "replay", ...none, matter: "m-1", overrides: true };
   assert.equal(buildHash(s), "#matter=m-1&overrides");

@@ -9,16 +9,22 @@ Usage: python harness/run_local.py --questions eval/<file>.json --models gemma3:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import http.client
 import json
 import re
+import socket
+import ssl
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -56,6 +62,61 @@ class ToolBlockError(ValueError):
     """Raised when a text-protocol tool block is present but malformed."""
 
 
+# ------------------------------------------------------------------ cancellation
+
+class CancelledError(Exception):
+    """The user cancelled the job this work belongs to."""
+
+
+def _quietly(fn: Callable[[], None]) -> None:
+    """Run a clean-up step whose failure must not stop the next one."""
+    try:
+        fn()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class CancelToken:
+    """Set once, from any thread. Work checks it between steps; a blocking call registers a callback that
+    interrupts it."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._aborts: list[Callable[[], None]] = []
+
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def check(self) -> None:
+        if self.is_cancelled():
+            raise CancelledError("cancelled")
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._event.set()
+            aborts, self._aborts = self._aborts, []
+        for fn in aborts:
+            _quietly(fn)
+
+    @contextlib.contextmanager
+    def abortable(self, abort_fn: Callable[[], None]):
+        """While the block runs, cancel() calls abort_fn. If already cancelled: call it now and raise."""
+        with self._lock:
+            cancelled = self._event.is_set()
+            if not cancelled:
+                self._aborts.append(abort_fn)
+        if cancelled:
+            _quietly(abort_fn)
+            raise CancelledError("cancelled")
+        try:
+            yield
+        finally:
+            with self._lock:
+                if abort_fn in self._aborts:
+                    self._aborts.remove(abort_fn)
+
+
 # ------------------------------------------------------------------ HTTP
 
 def _post_json(host: str, path: str, payload: dict, timeout: float = 3600) -> dict:
@@ -76,8 +137,106 @@ def _post_json(host: str, path: str, payload: dict, timeout: float = 3600) -> di
         raise ConnectionError(str(exc.reason)) from exc
 
 
-def ollama_chat(host: str, payload: dict, timeout: float = 3600) -> dict:
-    return _post_json(host, "/api/chat", payload, timeout)
+def _shut_socket(s: socket.socket) -> None:
+    """Shut down, then close. http.client's reader keeps the descriptor open past close(); only a shutdown
+    wakes a thread blocked on it."""
+    try:
+        s.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass                             # still connecting, or already gone
+    try:
+        s.close()
+    except OSError:
+        pass
+
+
+def _post_json_abortable(host: str, path: str, payload: dict, timeout: float, cancel_token: CancelToken) -> dict:
+    """_post_json, but cancel_token.cancel() interrupts it at any point: connecting, the TLS handshake or
+    waiting for the reply. Ollama stops generating when the connection closes."""
+    url = urlparse(host)
+    https = url.scheme == "https"
+    hostname, port = url.hostname or "127.0.0.1", url.port or (443 if https else 80)
+    full_path = url.path.rstrip("/") + path
+    body = json.dumps(payload).encode("utf-8")
+    context = ssl.create_default_context() if https else None
+    conn = (http.client.HTTPSConnection(hostname, port, timeout=timeout, context=context) if https
+            else http.client.HTTPConnection(hostname, port, timeout=timeout))
+    conn.auto_open = 0                   # never reconnect after a cancel closed the socket
+    # Kept apart from conn.sock, which http.client clears once a "Connection: close" reply begins.
+    sock_lock = threading.Lock()
+    active_sock: list[socket.socket | None] = [None]
+
+    def hold(s: socket.socket | None) -> None:
+        with sock_lock:
+            active_sock[0] = s
+
+    def abort() -> None:
+        with sock_lock:
+            s = active_sock[0]
+        if s is not None:
+            _shut_socket(s)
+        _quietly(conn.close)
+
+    def connect() -> socket.socket:
+        """Try each address in turn, as socket.create_connection does, keeping the live socket in reach of
+        abort()."""
+        last_err: OSError | None = None
+        for af, socktype, proto, _, address in socket.getaddrinfo(hostname, port, 0, socket.SOCK_STREAM):
+            cancel_token.check()
+            s = None
+            try:
+                s = socket.socket(af, socktype, proto)
+                s.settimeout(timeout)
+                hold(s)
+                cancel_token.check()
+                s.connect(address)
+            except OSError as exc:
+                if s is not None:
+                    _quietly(s.close)
+                hold(None)
+                cancel_token.check()
+                last_err = exc
+                continue
+            if context is None:
+                return s
+            wrapped = context.wrap_socket(s, server_hostname=hostname, do_handshake_on_connect=False)
+            hold(wrapped)                # before the handshake, so a cancel can interrupt it
+            cancel_token.check()
+            wrapped.do_handshake()
+            return wrapped
+        raise last_err or OSError("getaddrinfo returned empty list")
+
+    try:
+        with cancel_token.abortable(abort):
+            conn.sock = connect()
+            cancel_token.check()
+            conn.request("POST", full_path, body=body, headers={"Content-Type": "application/json"})
+            response = conn.getresponse()
+            raw = response.read()
+            cancel_token.check()         # a shutdown can end the read early instead of failing it
+    except (OSError, http.client.HTTPException) as exc:
+        if cancel_token.is_cancelled():
+            raise CancelledError("cancelled") from None
+        raise ConnectionError(str(exc)) from exc
+    except (AttributeError, ValueError):  # http.client, when abort() closed the connection between two steps
+        if cancel_token.is_cancelled():
+            raise CancelledError("cancelled") from None
+        raise
+    finally:
+        _quietly(conn.close)
+        with sock_lock:
+            s, active_sock[0] = active_sock[0], None
+        if s is not None:
+            _quietly(s.close)
+    if response.status >= 400:
+        raise OllamaHTTPError(response.status, raw.decode("utf-8", "replace"))
+    return json.loads(raw.decode("utf-8"))
+
+
+def ollama_chat(host: str, payload: dict, timeout: float = 3600, cancel_token: CancelToken | None = None) -> dict:
+    if cancel_token is None:
+        return _post_json(host, "/api/chat", payload, timeout)
+    return _post_json_abortable(host, "/api/chat", payload, timeout, cancel_token)
 
 
 def ollama_show(host: str, model: str, timeout: float = 60) -> dict:

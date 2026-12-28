@@ -16,6 +16,7 @@ import {
   MessageSquarePlusIcon,
   PlusIcon,
   ShieldCheckIcon,
+  SquareIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { LegalMarkdown } from "@/components/LegalMarkdown";
@@ -26,12 +27,15 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { busyJobOf, chatKey, type BusyJobRef, type JobSnapshot } from "@/lib/activeJobs";
 import {
+  fetchJob,
   formatDuration,
   formatModelName,
   formatNumber,
   isMatterDoc,
   readerName,
+  RequestError,
   startFollowUp,
 } from "@/lib/api";
 import { CitationButton, linkCitationsInText } from "@/lib/citations";
@@ -56,8 +60,29 @@ interface ChatThreadProps {
   newResearchLabel?: string;
   /** Your own chats take follow-ups; demo items and recorded evaluation runs are read-only. */
   canFollowUp?: boolean;
-  /** Reload the item (after a follow-up finishes). */
-  onRefresh?: () => void;
+  /** This chat's unsent text. Kept by the app under chatKey(), so it survives leaving the chat. */
+  draft: string;
+  onDraftChange: (text: string) => void;
+  followUpCallbacks: FollowUpCallbacks;
+  /** Jobs asked to stop from anywhere in the app. */
+  cancellingJobIds: ReadonlySet<string>;
+  onCancelJob: (jobId: string) => void;
+}
+
+/** What following a job needs from the app. */
+export interface FollowUpCallbacks {
+  /** Reload the item (after a follow-up ends). */
+  onRefresh: () => void;
+  /** A job ended: reload the list of running jobs. */
+  onActiveJobsChange: () => void;
+  onFollowUpStarted: (chat: { run: string; model: string; id: string }) => void;
+  /** An ending is shown once in the whole app: by whoever marks its job first. */
+  markJobHandled: (jobId: string) => void;
+  isJobHandled: (jobId: string) => boolean;
+  /** Change any chat's unsent text, also one that is no longer open. */
+  onSetDraftForChat: (key: string, update: (current: string) => string) => void;
+  /** Opens the research that is already running, which this follow-up was refused for. */
+  onOpenRunningJob: (job: BusyJobRef) => void;
 }
 
 interface ProgressLine {
@@ -65,76 +90,218 @@ interface ProgressLine {
   text: string;
 }
 
+const RETRY_MS = 3000;
+
 /** Ask the local model a follow-up, and follow its job until it ends. */
-function useFollowUp(item: ItemDetail | undefined, onRefresh?: () => void) {
+function useFollowUp(item: ItemDetail | undefined, callbacks: FollowUpCallbacks) {
+  const currentChatKey = item ? chatKey(item.run, item.model, item.id) : null;
   const [running, setRunning] = React.useState(false);
+  const [activeJobId, setActiveJobId] = React.useState<string | null>(null);
+  const [cancelling, setCancelling] = React.useState(false);
   const [pending, setPending] = React.useState<string | null>(null);
   const [lines, setLines] = React.useState<ProgressLine[]>([]);
   const esRef = React.useRef<EventSource | null>(null);
+  const lastEventIdRef = React.useRef(-1);
+  const submittingRef = React.useRef(false);      // set at once, so a second Ctrl+Enter cannot slip through
+  const currentChatKeyRef = React.useRef<string | null>(null);
+  // Read from a ref, so that a redraw of the app never restarts a stream.
+  const callbacksRef = React.useRef(callbacks);
+  callbacksRef.current = callbacks;
 
-  const follow = React.useCallback(
-    (job: string) => {
+  React.useEffect(() => {
+    currentChatKeyRef.current = currentChatKey;
+    return () => {
+      currentChatKeyRef.current = null;
+    };
+  }, [currentChatKey]);
+
+  // Leaving this chat drops its stream and progress. React runs every cleanup before any new effect, so this
+  // never closes the stream the reconnect below opens for the next chat.
+  React.useEffect(
+    () => () => {
       esRef.current?.close();
-      setRunning(true);
-      const es = new EventSource(`/api/jobs/${encodeURIComponent(job)}/events`);
-      esRef.current = es;
-      es.onmessage = (evt) => {
-        const data = JSON.parse(evt.data) as JobEvent;
-        if (data.kind === "done") {
-          es.close();
-          setRunning(false);
-          setPending(null);
-          setLines([]);
-          onRefresh?.();
-        } else if (data.kind === "error") {
-          es.close();
-          setRunning(false);
-          setLines((prev) => [...prev, { kind: "error", text: data.text || "The follow-up failed" }]);
-        } else if (data.text) {
-          setLines((prev) => [...prev, { kind: data.kind, text: data.text as string }]);
-        }
-      };
-      es.onerror = () => {
-        if (es.readyState === EventSource.CLOSED) setRunning(false);
-      };
+      esRef.current = null;
+      setRunning(false);
+      setActiveJobId(null);
+      setCancelling(false);
+      setPending(null);
+      setLines([]);
     },
-    [onRefresh]
+    [currentChatKey]
   );
 
-  // A different chat: drop the old one's job. Declared first, so that when an item loads, its reset runs
-  // before the reconnect below rather than closing the stream the reconnect just opened.
-  React.useEffect(() => {
-    esRef.current?.close();
-    esRef.current = null;
+  const restoreDraft = (ownerKey: string, message: string | undefined) => {
+    if (message) callbacksRef.current.onSetDraftForChat(ownerKey, (cur) => (cur.trim() ? cur : message));
+  };
+
+  /** The job ended: show how, once, and give the text of a failed or cancelled follow-up back. */
+  const settle = (
+    jobId: string,
+    ownerKey: string,
+    status: "done" | "cancelled" | "error",
+    message: string | undefined,
+    error?: string | null,
+    toastError = false
+  ) => {
+    const cb = callbacksRef.current;
+    const already = cb.isJobHandled(jobId);
+    cb.markJobHandled(jobId);
     setRunning(false);
+    setActiveJobId(null);
+    setCancelling(false);
+    if (status === "error" && !already) {
+      const text = error || "The follow-up failed";
+      setLines((prev) => [...prev, { kind: "error", text }]);
+      if (toastError) toast.error(text);
+    } else {
+      setPending(null);
+      setLines([]);
+    }
+    if (!already && status !== "done") restoreDraft(ownerKey, message);
+    if (!already && status === "cancelled") toast("Follow-up cancelled");
+    cb.onRefresh();
+    cb.onActiveJobsChange();
+  };
+
+  /** The job is gone from the server without an ending. */
+  const interrupted = (jobId: string, ownerKey: string, message: string | undefined) => {
+    const cb = callbacksRef.current;
+    const already = cb.isJobHandled(jobId);
+    cb.markJobHandled(jobId);
+    setRunning(false);
+    setActiveJobId(null);
+    setCancelling(false);
     setPending(null);
     setLines([]);
-  }, [item?.run, item?.model, item?.id]);
+    if (!already) {
+      restoreDraft(ownerKey, message);
+      toast.error("Research interrupted — the server may have restarted");
+    }
+    cb.onRefresh();
+    cb.onActiveJobsChange();
+  };
 
-  // After a reload, pick up a follow-up that is still running.
-  React.useEffect(() => {
-    if (item?.active_job && !esRef.current) follow(item.active_job);
-  }, [item?.active_job, follow]);
-
-  React.useEffect(() => () => esRef.current?.close(), []);
-
-  const send = React.useCallback(
-    async (message: string) => {
-      if (!item) return;
-      setPending(message);
-      setLines([]);
-      try {
-        const { job } = await startFollowUp(item.run, item.model, item.id, message);
-        follow(job);
-      } catch (err) {
-        setPending(null);
-        toast.error(err instanceof Error ? err.message : "Could not start the follow-up");
+  /** Follows the job's events. `isStale` turns true once the chat, or the effect that opened it, is gone. */
+  const attach = (jobId: string, ownerKey: string, message: string | undefined, isStale: () => boolean) => {
+    const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+    esRef.current = es;
+    setRunning(true);
+    setActiveJobId(jobId);
+    setPending(message ?? null);
+    const detach = () => {
+      es.close();
+      if (esRef.current === es) esRef.current = null;
+    };
+    es.onmessage = (evt) => {
+      const n = Number.parseInt(evt.lastEventId, 10);
+      if (Number.isFinite(n)) {
+        if (n <= lastEventIdRef.current) return;
+        lastEventIdRef.current = n;
       }
-    },
-    [item, follow]
-  );
+      const data = JSON.parse(evt.data) as JobEvent;
+      const { text } = data;
+      if (data.kind === "done" || data.kind === "cancelled" || data.kind === "error") {
+        detach();
+        settle(jobId, ownerKey, data.kind, message, text);
+      } else if (text) {
+        setLines((prev) => [...prev, { kind: data.kind, text }]);
+      }
+    };
+    es.onerror = () => {
+      // Anything but CLOSED: the browser reconnects by itself, from the last event it saw.
+      if (es.readyState !== EventSource.CLOSED || esRef.current !== es) return;
+      detach();
+      void lookUp(jobId, ownerKey, message, isStale);
+    };
+  };
 
-  return { running, pending, lines, send };
+  /** Asks the server how the job stands: follow it if it still runs, else show its ending. */
+  const lookUp = async (
+    jobId: string,
+    ownerKey: string,
+    message: string | undefined,
+    isStale: () => boolean,
+    signal?: AbortSignal
+  ) => {
+    let snapshot: JobSnapshot;
+    try {
+      snapshot = await fetchJob(jobId, { signal });
+    } catch (err) {
+      if (isStale()) return;
+      if (err instanceof RequestError && err.status === 404) {
+        interrupted(jobId, ownerKey, message);
+      } else {
+        // The server cannot be reached just now.
+        window.setTimeout(() => {
+          if (!isStale() && esRef.current === null) void lookUp(jobId, ownerKey, message, isStale, signal);
+        }, RETRY_MS);
+      }
+      return;
+    }
+    if (isStale()) return;
+    const text = snapshot.meta.message ?? message;
+    if (snapshot.status === "running" || snapshot.status === "cancelling") {
+      if (esRef.current !== null) return;
+      setCancelling(snapshot.status === "cancelling");
+      attach(jobId, ownerKey, text, isStale);
+    } else {
+      settle(jobId, ownerKey, snapshot.status, text, snapshot.error, true);
+    }
+  };
+
+  // After a reload, or on coming back to the chat, pick up a follow-up that is still running.
+  const itemJob = item?.active_job;
+  React.useEffect(() => {
+    if (!currentChatKey || !itemJob || esRef.current !== null) return;     // send() is already following it
+    if (callbacksRef.current.isJobHandled(itemJob)) {
+      callbacksRef.current.onRefresh();
+      return;
+    }
+    let cancelled = false;
+    const ac = new AbortController();
+    lastEventIdRef.current = -1;
+    setLines([]);
+    void lookUp(itemJob, currentChatKey, undefined, () => cancelled, ac.signal);
+    return () => {
+      cancelled = true;
+      ac.abort();
+      // Only a stream this effect opened can be open here: it did not start while another one was.
+      esRef.current?.close();
+      esRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the chat and its job alone decide this
+  }, [currentChatKey, itemJob]);
+
+  const send = async (message: string) => {
+    if (!item || running || submittingRef.current) return;
+    submittingRef.current = true;
+    const { run, model, id } = item;
+    const ownerKey = chatKey(run, model, id);
+    try {
+      const { job } = await startFollowUp(run, model, id, message);
+      callbacksRef.current.onSetDraftForChat(ownerKey, (cur) => (cur.trim() === message ? "" : cur));
+      callbacksRef.current.onFollowUpStarted({ run, model, id });
+      // Left this chat meanwhile: the sidebar shows the job, and the app announces its ending.
+      if (currentChatKeyRef.current !== ownerKey) return;
+      lastEventIdRef.current = -1;
+      setLines([]);
+      setCancelling(false);
+      attach(job, ownerKey, message, () => currentChatKeyRef.current !== ownerKey);
+    } catch (err) {
+      if (currentChatKeyRef.current === ownerKey) setPending(null);
+      restoreDraft(ownerKey, message);
+      const busy = err instanceof RequestError ? busyJobOf(err.status, err.data) : null;
+      toast.error(err instanceof Error ? err.message : "Could not start the follow-up", {
+        action: busy
+          ? { label: "Open running research", onClick: () => callbacksRef.current.onOpenRunningJob(busy) }
+          : undefined,
+      });
+    } finally {
+      submittingRef.current = false;
+    }
+  };
+
+  return { running, jobId: activeJobId, cancelling, pending, lines, send };
 }
 
 export function ChatThread({
@@ -151,12 +318,15 @@ export function ChatThread({
   onNewResearch,
   newResearchLabel = "New research",
   canFollowUp = false,
-  onRefresh,
+  draft,
+  onDraftChange,
+  followUpCallbacks,
+  cancellingJobIds,
+  onCancelJob,
 }: ChatThreadProps) {
   const [questionExpanded, setQuestionExpanded] = React.useState(false);
   const [traceExpanded, setTraceExpanded] = React.useState(false);
-  const [draft, setDraft] = React.useState("");
-  const followUp = useFollowUp(item, onRefresh);
+  const followUp = useFollowUp(item, followUpCallbacks);
 
   // Reset collapse states when switching threads
   React.useEffect(() => {
@@ -227,7 +397,6 @@ export function ChatThread({
     e?.preventDefault();
     const text = draft.trim();
     if (!text || followUp.running) return;
-    setDraft("");
     void followUp.send(text);
   };
 
@@ -441,9 +610,24 @@ export function ChatThread({
           {isChat && (followUp.running || followUp.lines.length > 0) && (
             <div className="flex flex-col gap-1.5" role="status" aria-live="polite">
               {followUp.running && (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2Icon className="size-3.5 animate-spin text-local" />
-                  Working on your follow-up locally…
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <div className="flex items-center gap-2">
+                    <Loader2Icon className="size-3.5 animate-spin text-local" />
+                    Working on your follow-up locally…
+                  </div>
+                  {followUp.jobId && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={followUp.cancelling || cancellingJobIds.has(followUp.jobId)}
+                      onClick={() => onCancelJob(followUp.jobId!)}
+                      className="h-6 gap-1 text-[11px]"
+                    >
+                      <SquareIcon className="size-2.5" />
+                      {followUp.cancelling || cancellingJobIds.has(followUp.jobId) ? "Cancelling…" : "Stop"}
+                    </Button>
+                  )}
                 </div>
               )}
               <ol className="ml-1.5 flex flex-col gap-1 border-l border-border pl-4 font-mono text-xs">
@@ -677,7 +861,7 @@ export function ChatThread({
             <div className="flex items-end gap-2">
               <textarea
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => onDraftChange(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                     e.preventDefault();

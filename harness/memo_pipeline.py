@@ -36,6 +36,7 @@ import build_map as bm  # noqa: E402
 import chains  # noqa: E402
 import intake  # noqa: E402
 import run_branches as rb  # noqa: E402
+import run_local as rl  # noqa: E402
 
 UNIT_CHARS = 9000            # law per form call (about 2,800 tokens): small enough to read every word
 POINTER_ROUNDS = 2
@@ -44,6 +45,12 @@ GROUP_SECTIONS = 8
 SUPPLEMENT_SECTION_CHARS = 8000
 FORM_OUTPUT = 900
 
+
+def _check_cancel(model) -> None:
+    """Raise CancelledError when the job this model works for was cancelled."""
+    token = getattr(model, "cancel_token", None)
+    if token is not None:
+        token.check()
 
 
 # ------------------------------------------------------------------ units
@@ -160,6 +167,8 @@ def fill_form(model: rb.Model, doc: rb.Doc, question: str, i: int, part: int, te
     try:
         raw = model.chat(system, user, json_mode=True, max_tokens=model.out(FORM_OUTPUT), think=False,
                          timeout=600)
+    except rl.CancelledError:
+        raise
     except Exception as exc:  # noqa: BLE001 - one bad unit must not end the run
         return {"ref": key, "node": i, "part": part, "error": str(exc), "relevant": False,
                 "findings": [], "items": [], "pointers": []}
@@ -487,7 +496,9 @@ def read_units(model, doc, question, nodes, listing, log, started, max_seconds, 
         for part, text in enumerate(units_of(doc, i)):
             if time.monotonic() - started > max_seconds:
                 return forms, True
+            _check_cancel(model)
             forms.append(fill_form(model, doc, question, i, part, text, listing, (contexts or {}).get(i, "")))
+    _check_cancel(model)
     return forms, False
 
 
@@ -1004,6 +1015,7 @@ def supplement(model: rb.Model, doc: rb.Doc, question: str, requests: list[str],
     read = {f["node"] for f in state["forms"]}
     parts, record = [], []
     for req in requests:
+        _check_cancel(model)
         is_search = bool(_QUOTED.search(req)) and bool(re.search(r"\b(search|any other|other|all|every)\b", req, re.I))
         named = references_in(doc, req, None, groups=True)
         found = search_request(doc, req, read) if is_search or (_QUOTED.search(req) and not named) else []
@@ -1017,18 +1029,24 @@ def supplement(model: rb.Model, doc: rb.Doc, question: str, requests: list[str],
         if not hits and not found:
             parts += ["Nothing in the document matches this request.", ""]
         for j in hits[:4]:
+            _check_cancel(model)
             body = requested_text(doc, j, req)
-            forms = [fill_form(model, doc, question, j, k, t, listing) for k, t in enumerate(split_units(body))]
+            forms = []
+            for k, t in enumerate(split_units(body)):
+                _check_cancel(model)
+                forms.append(fill_form(model, doc, question, j, k, t, listing))
             state["forms"].extend(forms)
             parts += [section_line(doc, j, body), "", "> " + body.replace("\n", "\n> "), ""]
         if found:
             parts.append(f"Sections not in the memo that contain the searched words ({len(found)}):")
             for j, snippet in found:
+                _check_cancel(model)
                 form = fill_form(model, doc, question, j, 0, snippet, listing)
                 state["forms"].append(form)
                 parts.append(f"- {section_line(doc, j, snippet[:900])}: \"{md_inline(snippet[:900])}\"")
             parts.append("")
         log(f"request {req[:70]!r} -> named {rec['resolved']} searched {rec['searched'][:6]}")
+    _check_cancel(model)
     return "\n".join(parts), record
 
 

@@ -1,3 +1,4 @@
+import type { ActiveJob, JobSnapshot } from "./activeJobs";
 import type { Scope } from "./hash-route";
 import type {
   AskJobPayload,
@@ -77,9 +78,14 @@ export function formatDuration(seconds: number | undefined): string {
   return `${mins}m ${secs}s`;
 }
 
-/** A refused request: `error` is the server's own word for it. */
+/** A refused request: `error` is the server's own word for it, `data` its whole JSON answer. */
 export class RequestError extends Error {
-  constructor(message: string, readonly status: number, readonly error?: string) {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly error?: string,
+    readonly data?: Record<string, unknown>
+  ) {
     super(message);
   }
 }
@@ -89,14 +95,15 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let message = res.statusText;
     let error: string | undefined;
+    let data: Record<string, unknown> | undefined;
     try {
-      const data = (await res.json()) as { error?: string };
-      error = data.error;
+      data = (await res.json()) as Record<string, unknown>;
+      error = data.error as string | undefined;
       if (error) message = error;
     } catch {
       // ignore non-json error body
     }
-    throw new RequestError(message || `Request failed (${res.status})`, res.status, error);
+    throw new RequestError(message || `Request failed (${res.status})`, res.status, error, data);
   }
   return res.json() as Promise<T>;
 }
@@ -181,6 +188,20 @@ export function saveSavantKey(key: string): Promise<{ savant: boolean }> {
 
 export function removeSavantKey(): Promise<{ savant: boolean }> {
   return fetchJson<{ savant: boolean }>("/api/setup/key", { method: "DELETE" });
+}
+
+/** The research questions and follow-ups running now, newest first. */
+export function fetchActiveJobs(): Promise<{ jobs: ActiveJob[] }> {
+  return fetchJson<{ jobs: ActiveJob[] }>("/api/jobs/active");
+}
+
+export function fetchJob(id: string, init?: { signal?: AbortSignal }): Promise<JobSnapshot> {
+  return fetchJson<JobSnapshot>(`/api/jobs/${encodeURIComponent(id)}`, init);
+}
+
+/** `status` is "cancelling", or how the job had already ended. */
+export function cancelJob(id: string): Promise<{ id: string; status: string }> {
+  return postJson<{ id: string; status: string }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {});
 }
 
 export function startAskJob(payload: AskJobPayload): Promise<{ job: string }> {

@@ -33,7 +33,10 @@ A fresh clone has no `runs/` (git-ignored), so its own "Past research" starts em
   - Every reference, such as [s 254WA] or 16.505, opens the source text.
   - Each view has its own address (`#item=<run>/<model>/<question>&tab=…&src=…`), so a demo can jump straight to it.
 - **Ask a question:** the local model builds a memo on this computer. Nothing is sent anywhere.
-  - Progress streams live. The chat is saved in `runs/<stamp>-chat/` (`memo.md`, `state.json`, `followups.jsonl`).
+  - Progress streams live on its own address (`#job=<id>`), and active research appears under **In progress** in the sidebar so you can read other memos or reload the page without losing sight of it. Once finished, a `#job=<id>` link still resolves to the saved memo even after a server restart.
+  - One research question or follow-up runs at a time (protecting consumer GPUs from contention); starting a second while one is running returns 409 with a link to the running job.
+  - Running questions and follow-ups can be cancelled from the sidebar, the job view, or the chat thread (`POST /api/jobs/<id>/cancel`), aborting the in-flight Ollama request and removing any incomplete ask folder (or leaving an existing chat untouched on a cancelled follow-up).
+  - The chat is saved in `runs/<stamp>-chat/` (`memo.md`, `state.json`, `followups.jsonl`).
   - **Follow-ups:** name a provision or put a term in quotes, and Python fetches its exact text; ask anything else,
     and the local model researches it and adds a section to the memo. A follow-up still running when the page is
     reloaded is picked up again.

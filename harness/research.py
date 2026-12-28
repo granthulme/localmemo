@@ -129,6 +129,7 @@ def answer(model, doc, message: str, log=lambda s: None) -> tuple[str, dict]:
     """(memo, state) for a whole message."""
     started, calls = time.monotonic(), getattr(model, "calls", 0)
     message = message.strip()
+    mp._check_cancel(model)
     parts = rt.route(model, message)
     several = len(parts) > 1
     for p in parts:
@@ -136,6 +137,7 @@ def answer(model, doc, message: str, log=lambda s: None) -> tuple[str, dict]:
     out = mp.memo_head(doc)
     states = []
     for n, p in enumerate(parts, 1):
+        mp._check_cancel(model)
         background = p.get("background", "")
         # A question such as "Is that right?" has nothing to search for without its message.
         search = f"{p['question']}\n{background}" if background and rt.thin(p["question"]) else p["question"]
@@ -152,6 +154,7 @@ def answer(model, doc, message: str, log=lambda s: None) -> tuple[str, dict]:
             out += [f"## Question {n}: {p['question']}", ""]
             body = _demote(body)
         out += [body]
+    mp._check_cancel(model)
     return "\n".join(out), {
         "listing": any(s["listing"] for s in states), "forms": [f for s in states for f in s["forms"]],
         "open_pointers": [x for s in states for x in s["open_pointers"]],

@@ -1,7 +1,6 @@
 import * as React from "react";
 import {
   ArrowUpIcon,
-  ArrowUpRightIcon,
   BookOpenIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -9,7 +8,6 @@ import {
   FolderIcon,
   FolderPlusIcon,
   Loader2Icon,
-  LockIcon,
   MicIcon,
   SettingsIcon,
   SquareIcon,
@@ -30,17 +28,21 @@ import {
 import { LocalMemoLogo } from "@/components/LocalMemoLogo";
 import { useDictation } from "@/hooks/useDictation";
 import { refreshDictationStatus, useDictationStatus } from "@/hooks/useDictationStatus";
-import { isMatterDoc, startAskJob } from "@/lib/api";
+import { busyJobOf, type BusyJobRef } from "@/lib/activeJobs";
+import { isMatterDoc, RequestError, startAskJob } from "@/lib/api";
 import { formatBytes, type Matter, ACCEPTED_FILES } from "@/lib/matters";
 import { askBlockers, askTarget } from "@/lib/askTarget";
 import { pickPendingQuestionsMatter, shortRunDate } from "@/lib/recents";
 import { setupRows } from "@/lib/setupRows";
-import type { EnvironmentInfo, JobEvent, RunItemSummary } from "@/lib/types";
+import type { EnvironmentInfo, RunItemSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface AskChatViewProps {
   env?: EnvironmentInfo;
   localModel?: string;
+  /** The text in the box. Kept by the app, so it survives leaving this view. */
+  question: string;
+  onQuestionChange: React.Dispatch<React.SetStateAction<string>>;
   clientMatters: Matter[];
   publicAuthorities: Matter[];
   selectedMatterId: string | null;
@@ -50,7 +52,10 @@ interface AskChatViewProps {
   /** The name to show for an item's document or matter. */
   resolveDocName: (doc: string | undefined) => string;
   onSelectSample: (item: RunItemSummary) => void;
-  onJobDone: (run: string, model: string, id: string) => void;
+  /** The question was accepted. `navigate` is false when the user has already left this view. */
+  onJobStarted: (job: string, opts: { navigate: boolean }) => void;
+  /** Opens the research that is already running, which this question was refused for. */
+  onOpenRunningJob: (job: BusyJobRef) => void;
   /** Opens Settings at the Setup card. */
   onOpenSetup?: () => void;
   /** Opens a client matter's page (to prepare, review and map it). */
@@ -59,15 +64,11 @@ interface AskChatViewProps {
   onAskRefused?: () => void;
 }
 
-interface LogEntry {
-  elapsedSec: number;
-  kind: JobEvent["kind"];
-  text: string;
-}
-
 export function AskChatView({
   env,
   localModel,
+  question,
+  onQuestionChange,
   clientMatters,
   publicAuthorities,
   selectedMatterId,
@@ -76,25 +77,22 @@ export function AskChatView({
   sampleItems,
   resolveDocName,
   onSelectSample,
-  onJobDone,
+  onJobStarted,
+  onOpenRunningJob,
   onOpenSetup,
   onOpenMatter,
   onAskRefused,
 }: AskChatViewProps) {
-  const [question, setQuestion] = React.useState("");
   const [attachedFiles, setAttachedFiles] = React.useState<File[]>([]);
-  const [running, setRunning] = React.useState(false);
-  const [submittedQuestion, setSubmittedQuestion] = React.useState<string | null>(
-    null
-  );
-  const [logs, setLogs] = React.useState<LogEntry[]>([]);
-  const esRef = React.useRef<EventSource | null>(null);
+  const [submitting, setSubmitting] = React.useState(false);
+  const submittingRef = React.useRef(false);      // set at once, so a second Ctrl+Enter cannot slip through
+  const mountedRef = React.useRef(false);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const questionRef = React.useRef(question);
   questionRef.current = question;
   const dictStatus = useDictationStatus();
-  const dictation = useDictation(textareaRef, () => questionRef.current, setQuestion);
+  const dictation = useDictation(textareaRef, () => questionRef.current, onQuestionChange);
   const dictating = dictation.snap.state;
   const stopDictation = dictation.stop;
 
@@ -121,7 +119,10 @@ export function AskChatView({
   const ready = blockers.length === 0;
 
   React.useEffect(() => {
-    return () => esRef.current?.close();
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -138,6 +139,7 @@ export function AskChatView({
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (submittingRef.current) return;
     stopDictation(true);
     const trimmed = question.trim();
     if (!trimmed) return;
@@ -170,23 +172,8 @@ export function AskChatView({
       return;
     }
 
-    esRef.current?.close();
-    setSubmittedQuestion(trimmed);
-    setLogs([]);
-    setRunning(true);
-    const started = Date.now();
-
-    const push = (kind: JobEvent["kind"], text: string) => {
-      setLogs((prev) => [
-        ...prev,
-        {
-          elapsedSec: Math.round((Date.now() - started) / 1000),
-          kind,
-          text,
-        },
-      ]);
-    };
-
+    submittingRef.current = true;
+    setSubmitting(true);
     try {
       const { job } = await startAskJob({
         doc: target.handle,
@@ -195,105 +182,20 @@ export function AskChatView({
         ...(localModel ? { model: localModel } : {}),
       });
 
-      const es = new EventSource(`/api/jobs/${encodeURIComponent(job)}/events`);
-      esRef.current = es;
-
-      es.onmessage = (evt) => {
-        const data = JSON.parse(evt.data) as JobEvent;
-        if (data.kind === "done" && data.run && data.model && data.id) {
-          es.close();
-          push("stage", "Finished. Opening your research memo…");
-          setRunning(false);
-          onJobDone(data.run, data.model, data.id);
-        } else if (data.kind === "error") {
-          es.close();
-          push("error", data.text || "Job failed");
-          setRunning(false);
-        } else if (data.text) {
-          push(data.kind, data.text);
-        }
-      };
-
-      es.onerror = () => {
-        if (es.readyState === EventSource.CLOSED) {
-          setRunning(false);
-        }
-      };
+      onQuestionChange((cur) => (cur.trim() === trimmed ? "" : cur));     // unless it was edited meanwhile
+      onJobStarted(job, { navigate: mountedRef.current });
     } catch (err) {
-      push("error", err instanceof Error ? err.message : "Failed to start job");
-      setRunning(false);
+      // The question and its matter stay as they are, to send again.
       onAskRefused?.();
+      const busy = err instanceof RequestError ? busyJobOf(err.status, err.data) : null;
+      toast.error(err instanceof Error ? err.message : "Failed to start research", {
+        action: busy ? { label: "Open running research", onClick: () => onOpenRunningJob(busy) } : undefined,
+      });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
-
-  // Active streaming view
-  if (submittedQuestion) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-6 px-5 py-8">
-          <div className="flex justify-end">
-            <div className="max-w-[85%] rounded-2xl bg-bubble px-4 py-3 text-[14.5px] leading-relaxed text-foreground">
-              {submittedQuestion}
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              {running ? (
-                <Loader2Icon className="size-3.5 animate-spin text-local" />
-              ) : (
-                <LockIcon className="size-3.5 text-local" />
-              )}
-              <span>
-                {running
-                  ? "Building verified research memo locally…"
-                  : "Research run ended"}
-              </span>
-            </div>
-
-            <ol className="ml-1.5 flex flex-col gap-1.5 border-l border-border pl-4 font-mono text-xs">
-              {logs.map((entry, idx) => (
-                <li
-                  key={idx}
-                  className={cn(
-                    "flex items-start gap-2.5 rounded-md px-2 py-1 leading-relaxed",
-                    entry.kind === "egress" &&
-                      "border border-egress-border bg-egress-subtle text-egress",
-                    entry.kind === "stage" && "font-medium text-foreground",
-                    entry.kind === "error" && "text-destructive",
-                    entry.kind === "log" && "text-muted-foreground"
-                  )}
-                >
-                  <span className="w-9 shrink-0 text-right tabular-nums opacity-60">
-                    {entry.elapsedSec}s
-                  </span>
-                  <span className="min-w-0 flex-1 break-words">
-                    {entry.kind === "egress" && (
-                      <ArrowUpRightIcon className="mr-1 inline size-3.5 align-text-bottom" />
-                    )}
-                    {entry.text}
-                  </span>
-                </li>
-              ))}
-            </ol>
-
-            {!running && (
-              <div className="pt-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setSubmittedQuestion(null)}
-                >
-                  Ask another question
-                </Button>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 py-10">
@@ -384,7 +286,7 @@ export function AskChatView({
 
           <textarea
             value={question}
-            onChange={(e) => setQuestion(e.target.value)}
+            onChange={(e) => onQuestionChange(e.target.value)}
             ref={textareaRef}
             onKeyDown={(e) => {
               if (
@@ -580,6 +482,7 @@ export function AskChatView({
               type="submit"
               size="icon-sm"
               disabled={
+                submitting ||
                 !question.trim() ||
                 (!selectedMatter && attachedFiles.length === 0) ||
                 (selectedMatter !== null && attachedFiles.length === 0 && !target.askable)

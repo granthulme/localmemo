@@ -166,7 +166,7 @@ export interface AskJobPayload {
 
 export interface JobEvent {
   t: number;
-  kind: "stage" | "log" | "egress" | "done" | "error" | "followup" | "progress";
+  kind: "stage" | "log" | "egress" | "done" | "error" | "cancelled" | "followup" | "progress";
   stage?: string;
   route?: "fetch" | "research" | "documents";
   reader?: string;

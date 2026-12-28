@@ -4,6 +4,7 @@
 //   #ask   #settings                                     workspace Ask / Settings
 //   #item=<run>/<model>/<id>&tab=<tab>&src=<key>         a past-research view
 //   ...&src=<key>&lines=<a>-<b>                          the same, at the lines a citation names
+//   #job=<id>                                            a research question while it runs (workspace only)
 //   #scope=demo                                          demo examples
 //   #scope=demo&item=...&tab=...&src=...                 a demo view
 //   #matter=<id>   #matter=<id>&overrides               a matter / its Override Explorer
@@ -34,6 +35,8 @@ export interface HashState {
   matter?: string | null;
   /** The matter's Override Explorer is open. */
   overrides?: boolean;
+  /** A running (or just ended) research job. */
+  job?: string | null;
 }
 
 function decode(s: string): string {
@@ -89,6 +92,9 @@ export function parseHash(rawHash: string): HashState {
     return { scope, mode: "replay", ...none, matter: decode(matterParam), ...(flags.has("overrides") ? { overrides: true } : {}) };
   }
 
+  const jobParam = params.get("job");
+  if (jobParam && scope === "workspace") return { scope, mode: "replay", ...none, job: decode(jobParam) };
+
   const itemParam = params.get("item");
   if (itemParam) {
     const parts = itemParam.split("/");
@@ -117,6 +123,7 @@ export function buildHash(state: HashState): string {
   if (state.matter && !demo) {
     return `#matter=${encodeURIComponent(state.matter)}${state.overrides ? "&overrides" : ""}`;
   }
+  if (state.job && !demo) return `#job=${encodeURIComponent(state.job)}`;
   if (!state.item) return demo ? "#scope=demo" : "";
   const { run, model, id } = state.item;
   let out = `#${demo ? "scope=demo&" : ""}item=${run}/${model}/${encodeURIComponent(id)}`;

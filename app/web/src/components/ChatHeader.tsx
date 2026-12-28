@@ -20,7 +20,9 @@ import type { Matter } from "@/lib/matters";
 import type { ItemDetail } from "@/lib/types";
 
 interface ChatHeaderProps {
-  activeView: "ask" | "replay" | "matter" | "settings" | "demo";
+  activeView: "ask" | "replay" | "matter" | "settings" | "demo" | "job";
+  /** The document the open research job is over, once known. */
+  jobDocName?: string | null;
   item?: ItemDetail;
   activeMatter?: Matter | null;
   sidebarOpen: boolean;
@@ -39,6 +41,7 @@ interface ChatHeaderProps {
 
 export function ChatHeader({
   activeView,
+  jobDocName,
   item,
   activeMatter,
   sidebarOpen,
@@ -112,6 +115,15 @@ export function ChatHeader({
           <span className="px-1 text-sm font-medium text-foreground">
             Settings
           </span>
+        ) : activeView === "job" ? (
+          jobDocName ? (
+            <div className="flex min-w-0 items-center gap-2 px-1">
+              <span className="truncate text-sm font-medium text-foreground">{jobDocName}</span>
+              <span className="shrink-0 text-sm text-muted-foreground">/ Research in progress</span>
+            </div>
+          ) : (
+            <span className="px-1 text-sm font-medium text-foreground">Research in progress</span>
+          )
         ) : activeView === "matter" && activeMatter ? (
           <div className="flex min-w-0 items-center gap-2 px-1">
             {activeMatter.kind === "client_matter" ? (

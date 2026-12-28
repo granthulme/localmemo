@@ -38,6 +38,7 @@ sys.path.insert(0, str(HERE))
 import build_index as bi  # noqa: E402
 import build_map as bm  # noqa: E402
 import run_local as rl  # noqa: E402
+from run_local import CancelledError, CancelToken  # noqa: E402,F401 - re-exported for callers
 
 CHARS_PER_TOKEN = 3.2          # conservative for legal text
 CHUNK_SHARE = 0.60             # share of the context window given to excerpts in one call
@@ -361,8 +362,10 @@ class Doc:
 # ------------------------------------------------------------------ model calls
 
 class Model:
-    def __init__(self, name: str, host: str, num_ctx: int, chat_fn=rl.ollama_chat, show_fn=None):
+    def __init__(self, name: str, host: str, num_ctx: int, chat_fn=rl.ollama_chat, show_fn=None,
+                 cancel_token: rl.CancelToken | None = None):
         self.name, self.host, self.chat_fn = name, host, chat_fn
+        self.cancel_token = cancel_token      # if set, cancelling it stops the call in progress and all later ones
         info: dict = {}
         if show_fn is not None:
             try:
@@ -398,7 +401,15 @@ class Model:
             payload["format"] = "json"
         if self.thinking:
             payload["think"] = bool(think)
-        response = self.chat_fn(self.host, payload, timeout=timeout)
+        token = self.cancel_token
+        if token is not None:
+            token.check()
+        if token is not None and self.chat_fn is rl.ollama_chat:
+            response = self.chat_fn(self.host, payload, timeout=timeout, cancel_token=token)
+        else:
+            response = self.chat_fn(self.host, payload, timeout=timeout)
+        if token is not None:
+            token.check()
         self.calls += 1
         self.prompt_tokens += int(response.get("prompt_eval_count") or 0)
         self.output_tokens += int(response.get("eval_count") or 0)
@@ -1043,6 +1054,8 @@ def decide(model: Model, doc: Doc, question: str, sheet: list[dict]) -> list[dic
         if not parsed and model.thinking:
             parsed = _parse_decisions(model.chat(system, user, json_mode=True, max_tokens=model.out(2600),
                                                  think=False, timeout=1200))
+    except rl.CancelledError:
+        raise
     except Exception as exc:  # noqa: BLE001 - a failed call (e.g. a repetition loop) must not end the run
         print(f"  decide failed: {exc}", flush=True)
         parsed = []
