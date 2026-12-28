@@ -47,12 +47,14 @@ config.load_env()     # before the other harness modules read os.environ
 import build_map as bm  # noqa: E402
 import chat  # noqa: E402
 import explorer  # noqa: E402
+import export_memo  # noqa: E402
 import hardware  # noqa: E402
 import matters  # noqa: E402
 import memo_pipeline as mp  # noqa: E402
 import ocr  # noqa: E402
 import run_branches as rb  # noqa: E402
 import run_local as rl  # noqa: E402
+import search_runs  # noqa: E402
 
 # Dictation is optional: a broken or missing import never stops the server.
 sys.path.insert(0, str(_APP))
@@ -63,6 +65,7 @@ except Exception:  # noqa: BLE001
 DICTATION = None  # a dictation.DictationService, created and started in main()
 MAX_AUDIO_BYTES = 15 * 1024 * 1024
 MAX_JSON_BYTES = 256 * 1024
+MAX_SEARCH_CHARS = 200
 # Map jobs: the Savant client and the local name model are made by these (tests replace them).
 SAVANT_CLIENT_FACTORY = None
 NAMES_MODEL_FACTORY = None
@@ -245,7 +248,8 @@ def list_runs(scope: str = "workspace") -> list[dict]:
             if not q or (not readers and not _is_chat(run.name)):
                 continue
             items.append({"run": run.name, "model": model, "id": qid, "doc": q["doc"],
-                          "question": q["question"], "set": q.get("set", "live"), "readers": readers})
+                          "question": q["question"], "set": q.get("set", "live"), "readers": readers,
+                          **({"title": q["title"]} if q.get("title") else {})})
         if items:
             runs.append({"run": run.name, "items": items})
     # One entry per memo: a later evaluation run that re-read the same memo adds its readers to the run
@@ -310,6 +314,13 @@ def load_results(run: str, scope: str = "workspace") -> dict[tuple[str, str], di
 
 
 def item_detail(run: str, model: str, qid: str, scope: str = "workspace") -> dict:
+    detail = _item_detail(run, model, qid, scope)
+    if scope != "demo":
+        detail["export_footer"] = export_memo.build_footer(detail)
+    return detail
+
+
+def _item_detail(run: str, model: str, qid: str, scope: str) -> dict:
     folder = runs_root(scope) / run / model / qid
     if not (folder / "memo.md").exists():
         raise KeyError(qid)
@@ -317,7 +328,8 @@ def item_detail(run: str, model: str, qid: str, scope: str = "workspace") -> dic
     known = q.get("doc") in DOC_IDS
     base = {"run": run, "model": model, "id": qid, "question": q.get("question", ""), "doc": q.get("doc"),
             "doc_title": _doc_field(q["doc"], "title", scope) if known else q.get("doc"),
-            "doc_chars": _doc_field(q["doc"], "chars", scope) if known else None}
+            "doc_chars": _doc_field(q["doc"], "chars", scope) if known else None,
+            "created": q.get("created"), **({"title": q["title"]} if q.get("title") else {})}
     if scope != "demo" and isinstance(q.get("doc"), str) and q["doc"].startswith(MATTER_PREFIX):
         base.update(_matter_detail(q))
     if scope != "demo" and _is_chat(run) and (folder / "state.json").exists():
@@ -450,7 +462,8 @@ _research_active: str | None = None    # the one ask or follow-up running
 _chat_lock = threading.Lock()          # guards both
 
 
-def _claim_research_slot(kind: str, meta: dict, chat_key: str | None = None) -> tuple[str, dict, callable]:
+def _claim_research_slot(kind: str, meta: dict, chat_key: str | None = None,
+                         state_file: Path | None = None) -> tuple[str, dict, callable]:
     """Create and register a research job, or raise 409 naming the one already running."""
     global _research_active
     with _chat_lock:
@@ -460,6 +473,8 @@ def _claim_research_slot(kind: str, meta: dict, chat_key: str | None = None) -> 
                 busy = _jobs.get(busy_id)
             raise ChatError(HTTPStatus.CONFLICT, "research is already running", job=busy_id,
                             kind=busy["kind"] if busy else None, meta=busy["meta"] if busy else {})
+        if state_file is not None and not state_file.is_file():   # deleted since it was checked above
+            raise ChatError(HTTPStatus.NOT_FOUND, "chat not found")
         job_id, job, emit = _new_job(kind, meta)
         _register_job(job)
         _research_active = job_id
@@ -544,16 +559,22 @@ class ChatError(Exception):
         self.status, self.message, self.extra = status, message, extra
 
 
-def chat_folder(run: str, model: str, qid: str) -> Path:
-    """The folder of a chat that may take follow-ups. Demo items and recorded evaluation runs are
-    read-only (403)."""
-    if not all(_SAFE.match(x) and x not in (".", "..") for x in (run, model, qid)):
+def item_folder(run: str, model: str, qid: str, scope: str = "workspace") -> Path:
+    """The folder an item's address names, always inside its runs folder. It may not exist."""
+    if not all(_SAFE.fullmatch(x) and x not in (".", "..") for x in (run, model, qid)):
         raise ChatError(HTTPStatus.BAD_REQUEST, "bad path")
+    folder = (runs_root(scope) / run / model / qid).resolve()
+    if runs_root(scope).resolve() not in folder.parents:
+        raise ChatError(HTTPStatus.BAD_REQUEST, "bad path")
+    return folder
+
+
+def chat_folder(run: str, model: str, qid: str) -> Path:
+    """The folder of a chat that may take follow-ups, be renamed or be deleted. Demo items and recorded
+    evaluation runs are read-only (403)."""
+    folder = item_folder(run, model, qid)
     if not _is_chat(run):
-        raise ChatError(HTTPStatus.FORBIDDEN, "only your own chats take follow-ups")
-    folder = (RUNS / run / model / qid).resolve()
-    if RUNS.resolve() not in folder.parents:
-        raise ChatError(HTTPStatus.FORBIDDEN, "only your own chats take follow-ups")
+        raise ChatError(HTTPStatus.FORBIDDEN, "only your own chats can be changed")
     if not (folder / "state.json").is_file():
         raise ChatError(HTTPStatus.NOT_FOUND, "chat not found")
     return folder
@@ -575,7 +596,7 @@ def start_followup(run: str, model_folder: str, qid: str, message: str) -> str:
     key = str(folder)
     job_id, job, emit = _claim_research_slot(
         "followup", {"run": run, "model": model_folder, "id": qid, "doc": doc_id, "doc_title": doc_title,
-                     "message": message}, chat_key=key)
+                     "message": message}, chat_key=key, state_file=folder / "state.json")
 
     def work():
         try:
@@ -605,6 +626,54 @@ def start_followup(run: str, model_folder: str, qid: str, message: str) -> str:
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
+
+
+def rename_chat(run: str, model: str, qid: str, title: str) -> str | None:
+    folder = chat_folder(run, model, qid)
+    with _chat_lock:
+        if not (folder / "state.json").is_file():
+            raise ChatError(HTTPStatus.NOT_FOUND, "chat not found")
+        try:
+            stored = chat.rename(folder, title)
+        except ValueError as e:
+            raise ChatError(HTTPStatus.BAD_REQUEST, str(e)) from None
+        search_runs.invalidate(folder)
+    return stored
+
+
+def delete_chat(run: str, model: str, qid: str) -> None:
+    with _chat_lock:
+        folder = chat_folder(run, model, qid)
+        if str(folder) in _chat_active:
+            raise ChatError(HTTPStatus.CONFLICT, "Cannot delete a chat while a follow-up is running.")
+        try:
+            chat.delete(folder, RUNS)
+        except chat.DeleteIncompleteError as e:
+            raise ChatError(HTTPStatus.INTERNAL_SERVER_ERROR, str(e), removedFromList=True) from None
+        except OSError:                         # it could not be taken off the list: nothing was deleted
+            raise ChatError(HTTPStatus.INTERNAL_SERVER_ERROR, "The chat could not be deleted. Try again.") from None
+        finally:
+            search_runs.invalidate(folder)
+
+
+def _live_doc_title(doc: str) -> str | None:
+    """A document's present name; None when its matter is gone."""
+    try:
+        if doc.startswith(MATTER_PREFIX):
+            mid = doc[len(MATTER_PREFIX):]
+            return matters.get(mid).get("name") if matters.MATTER_ID.match(mid) else None
+        return _doc_field(doc, "title") if doc in DOC_IDS else None
+    except (matters.MatterError, OSError, ValueError):
+        return None
+
+
+def search_memos(query: str) -> dict:
+    """Saved memos matching a title, question, matter, phrase or cited provision. Local files only."""
+    if len(query) > MAX_SEARCH_CHARS:
+        raise ChatError(HTTPStatus.BAD_REQUEST, f"the search is too long (at most {MAX_SEARCH_CHARS} characters)")
+    q = " ".join(query.split())
+    items = [it for r in list_runs() for it in r["items"]] if q else []
+    return {"query": q, "results": search_runs.search(items, RUNS, q, _live_doc_title)}
 
 
 _pull = {"job": None}
@@ -1042,8 +1111,14 @@ class Handler(BaseHTTPRequestHandler):
             if parts[1:] == ["dictation", "status"]:
                 return self._json(DICTATION.status() if DICTATION else
                                   {"state": "unavailable", "model": "", "reason": "dictation is not loaded"})
-            if parts[1] == "item" and len(parts) == 5 and all(_SAFE.match(p) for p in parts[2:]):
+            if parts[1:] == ["search"]:
+                asked = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+                return self._json(search_memos((asked.get("q") or [""])[0]))
+            if parts[1] == "item" and len(parts) == 5:
+                item_folder(*parts[2:])
                 return self._json(item_detail(*parts[2:]))
+            if parts[1] == "item" and len(parts) == 6 and parts[5] == "export":
+                return self._get_export(*parts[2:5])
             if parts[1] == "source" and len(parts) == 4 and is_doc_handle(parts[2]):
                 try:
                     return self._json(source(parts[2], parts[3]))
@@ -1061,7 +1136,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(e)}, HTTPStatus.NOT_FOUND)
         except KeyError:
             return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
-        except matters.MatterError as e:
+        except (matters.MatterError, ChatError) as e:
             return self._json({"error": e.message, **e.extra}, e.status)
         except explorer.ExplorerError as e:
             return self._json({"error": e.message}, e.status)
@@ -1085,10 +1160,31 @@ class Handler(BaseHTTPRequestHandler):
 
     def _text_file(self, name: str, text: str):
         """A text file to save, to this computer only."""
-        body = text.encode("utf-8")
+        return self._download(name, text.encode("utf-8"), "text/plain; charset=utf-8")
+
+    def _get_export(self, run: str, model: str, qid: str):
+        """/api/item/<run>/<model>/<qid>/export?format=docx|md[&privacy=1]: the memo as a file. The privacy and
+        mapping record is left out unless it is asked for."""
+        item_folder(run, model, qid)
+        asked = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+        fmt = asked.get("format")
+        if fmt not in (["docx"], ["md"]):
+            raise ChatError(HTTPStatus.BAD_REQUEST, "format must be docx or md")
+        if asked.get("privacy") not in (None, ["1"]):
+            raise ChatError(HTTPStatus.BAD_REQUEST, "privacy must be 1 or left out")
+        privacy = "privacy" in asked
+        item = item_detail(run, model, qid)
+        name = export_memo.export_filename(item.get("title") or item["question"], run, fmt[0])
+        if fmt == ["docx"]:
+            return self._download(name, export_memo.render_docx(item, include_privacy=privacy),
+                                  "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        return self._download(name, export_memo.render_markdown(item, include_privacy=privacy).encode("utf-8"),
+                              "text/markdown; charset=utf-8")
+
+    def _download(self, name: str, body: bytes, ctype: str):
         ascii_name = re.sub(r"[^A-Za-z0-9._ -]", "_", name)
         self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
@@ -1161,7 +1257,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(load_manifest())
             if rest == ["answers"]:
                 return self._json(_read_json(DEMO / "answers.json"))
-            if rest[:1] == ["item"] and len(rest) == 4 and all(_SAFE.match(p) for p in rest[1:]):
+            if rest[:1] == ["item"] and len(rest) == 4:
+                item_folder(*rest[1:], scope="demo")
                 return self._json(item_detail(*rest[1:], scope="demo"))
             if rest[:1] == ["source"] and len(rest) == 3 and rest[1] in DOC_IDS:
                 return self._json(demo_source(rest[1], rest[2]))
@@ -1247,6 +1344,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._matter_call(lambda: self._patch_file(parts[2], parts[4]))
         if len(parts) == 8 and parts[:2] == ["api", "matters"] and parts[3] == "files" and parts[5] == "ocr":
             return self._matter_call(lambda: self._patch_ocr_line(parts[2], parts[4], parts[6:8]))
+        if len(parts) == 5 and parts[:2] == ["api", "chat"]:
+            return self._matter_call(lambda: self._patch_chat(*parts[2:]))
         return self._reject(HTTPStatus.NOT_FOUND, "not found")
 
     def do_DELETE(self):
@@ -1260,6 +1359,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 5 and parts[:2] == ["api", "matters"] and parts[3] == "files":
             return self._matter_call(lambda: self._json(
                 {"matter": matters.to_wire(matters.remove_file(parts[2], parts[4]))}))
+        if len(parts) == 5 and parts[:2] == ["api", "chat"]:
+            return self._matter_call(lambda: self._delete_chat(*parts[2:]))
         return self._reject(HTTPStatus.NOT_FOUND, "not found")
 
     def _matter_call(self, fn):
@@ -1406,6 +1507,18 @@ class Handler(BaseHTTPRequestHandler):
         self._read_exact(n)                      # read so the connection stays in step; never used
         return self._json(*cancel_job(job_id))
 
+    def _patch_chat(self, run: str, model: str, qid: str):
+        chat_folder(run, model, qid)               # 400/403/404 before the body is read
+        body = self._read_json_body()
+        if set(body) != {"title"} or not isinstance(body["title"], str):
+            raise ChatError(HTTPStatus.BAD_REQUEST, "expected only title, as text")
+        title = rename_chat(run, model, qid, body["title"])
+        return self._json({"run": run, "model": model, "id": qid, "title": title})
+
+    def _delete_chat(self, run: str, model: str, qid: str):
+        delete_chat(run, model, qid)
+        return self._json({"deleted": {"run": run, "model": model, "id": qid}})
+
     def _post_pull(self):
         body = self._read_json_body()
         job = start_pull(str(body.get("model") or ""))
@@ -1515,6 +1628,7 @@ def main(argv=None) -> int:
     stale = matters.recover_stale()
     if stale:
         print(f"{stale} matter(s) left mapping by a previous run were reset to needs re-map", flush=True)
+    chat.cleanup_deleting(RUNS)                 # chats whose files could not all be deleted last time
     for mid in matters.pending_ocr_matters():   # OCR left unfinished by a previous run carries on
         matters.ensure_ocr_worker(mid)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)

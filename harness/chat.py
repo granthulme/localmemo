@@ -1,7 +1,7 @@
 """A research chat with the local model: a memo, then follow-ups, all on this computer.
 
 A chat lives in runs/<stamp>-chat/<model>/<qid>/:
-  question.json    {id, doc, question, model, created, set: "live"}
+  question.json    {id, doc, question, model, created, set: "live"}, plus "title" once the chat is renamed
   memo.md          the memo; each follow-up is appended as "## Follow-up N: ..."
   state.json       the pipeline state supplement() reads (see save_state), plus the chat's sections
   followups.jsonl  one line per follow-up
@@ -21,8 +21,11 @@ client-matter document can use the same code.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,6 +34,7 @@ import research
 
 STATE_VERSION = 1
 MAX_REQUEST_LINES = 10
+MAX_TITLE_CHARS = 160
 FOLLOWUP_HINT = "Name a provision or put a term in quotes to fetch it; ask anything else to research it."
 _FORM_KEYS_DROPPED = ("text",)       # the raw law a form was filled from; re-sliceable by node
 
@@ -249,6 +253,68 @@ def first_memo(folder: Path, st: dict) -> str:
     memo = (folder / "memo.md").read_text(encoding="utf-8")
     n = st.get("memo_chars")
     return memo[:n] if isinstance(n, int) and 0 < n <= len(memo) else memo
+
+
+# ---------------------------------------------------------------- rename and delete
+
+class DeleteIncompleteError(Exception):
+    """The chat is no longer listed, but some of its files are still on disk."""
+
+
+def rename(folder: Path, title: str) -> str | None:
+    """Give a chat its own title; an empty one goes back to its question. Returns the title stored."""
+    if not isinstance(title, str):
+        raise ValueError("the title must be text")
+    cleaned = " ".join(title.split())
+    if len(cleaned) > MAX_TITLE_CHARS:
+        raise ValueError(f"the title is too long (at most {MAX_TITLE_CHARS} characters)")
+    path = folder / "question.json"
+    q = json.loads(path.read_text(encoding="utf-8"))
+    if cleaned:
+        q["title"] = cleaned
+    else:
+        q.pop("title", None)
+    tmp = folder / f".question-{uuid.uuid4().hex[:12]}.tmp"
+    try:
+        tmp.write_text(json.dumps(q), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return q.get("title")
+
+
+def delete(folder: Path, runs_root: Path) -> None:
+    """Remove a chat for good. One rename takes it off the list first, so it is never listed half-deleted."""
+    root = runs_root.resolve()
+    staging = root / f".deleting-{uuid.uuid4().hex[:12]}"
+    os.rename(folder, staging)
+    for parent in (folder.parent, folder.parent.parent):       # <model>, then <run>, once empty
+        if root not in parent.resolve().parents:
+            break
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+    try:
+        shutil.rmtree(staging)
+    except OSError as e:
+        raise DeleteIncompleteError(
+            "The chat was removed from your list, but some files could not be deleted right now. LocalMemo will "
+            "retry removing them when it next starts.") from e
+
+
+def cleanup_deleting(runs_root: Path) -> int:
+    """Finish deletions that were left incomplete. Returns how many folders were removed."""
+    root, removed = runs_root.resolve(), 0
+    for p in root.glob(".deleting-*"):
+        try:
+            if p.resolve().parent != root:
+                continue
+            shutil.rmtree(p)
+            removed += 1
+        except OSError:                 # still locked: try again at the next start
+            continue
+    return removed
 
 
 def units(st: dict) -> dict:

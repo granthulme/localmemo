@@ -10,8 +10,9 @@ export interface RunItemSummary {
   question: string;
   set: QuestionSet;
   readers: ReaderId[];
-  /** Demo items only: the worked example's title and one-line summary. */
+  /** The title you gave a chat; for a demo item, the worked example's title. */
   title?: string;
+  /** Demo items only: a one-line summary. */
   summary?: string;
   /** Demo items only, filled in by the client: each reader's grade. */
   grades?: { label: string; grade: "pass" | "partial" | "fail" | null }[];
@@ -20,6 +21,28 @@ export interface RunItemSummary {
 export interface RunGroup {
   run: string;
   items: RunItemSummary[];
+}
+
+/** Plain text around a search match. Never HTML. */
+export interface SearchSnippet {
+  before: string;
+  match: string;
+  after: string;
+}
+
+/** A saved memo that matches a search (/api/search), best first. */
+export interface SearchHit {
+  run: string;
+  model: string;
+  id: string;
+  doc: DocId;
+  doc_title: string;
+  title: string | null;
+  question: string;
+  kind: "chat" | "evaluation";
+  readers: ReaderId[];
+  match_in: "citation" | "title" | "question" | "doc" | "memo";
+  snippet: SearchSnippet;
 }
 
 export interface ResolvedRequest {
@@ -73,6 +96,11 @@ export interface ItemDetail {
   model: string;
   id: string;
   question: string;
+  /** The title you gave this chat, if any. */
+  title?: string;
+  created?: string | null;
+  /** The notes at the end of every export, worded by the server (workspace items only). */
+  export_footer?: { verification_note: string; source_summary: string; privacy_record: string };
   doc: DocId;
   doc_title?: string;
   doc_chars: number | null;

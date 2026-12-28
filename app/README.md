@@ -48,6 +48,21 @@ A fresh clone has no `runs/` (git-ignored), so its own "Past research" starts em
     mapped before this is re-indexed on this computer the first time it is asked about; it is not mapped again.
   - "Do you have access to ...?" is answered from the matter's file list, without the local model.
   - **Copy question + memo** copies the question, the memo and its follow-ups, to paste into any chat app you choose.
+  - **Export** saves the memo and its follow-ups as Word (`.docx`) or Markdown (`.md`), or prints it (**Print / Save as
+    PDF…**, always in light colours). Links that only work in the app become plain text. Every export ends with a note
+    on what is quoted and what is a summary; tick **Include privacy and mapping record** to add what left the computer
+    (off by default, and off again when you open another chat). The files come from
+    `GET /api/item/<run>/<model>/<id>/export?format=docx|md[&privacy=1]`, written by `harness/export_memo.py` with the
+    standard library only. A recorded evaluation run can be exported from its menu in the sidebar.
+  - **Rename and delete:** right-click a chat in Recents, or use its "…" button (`PATCH` with `{"title"}` and `DELETE` on
+    `/api/chat/<run>/<model>/<id>`). An empty title goes back to the question. Deleting removes the memo and its
+    follow-ups from this computer, never the matter or its files, and is refused while a follow-up is running. If some
+    files cannot be removed, the chat is still off the list and the next start tries again. Recorded evaluation runs
+    are read-only.
+- **Search memos & citations:** from two characters, the sidebar searches every saved memo on this computer
+  (`GET /api/search?q=…`, `harness/search_runs.py`): titles, questions, matter names, the words of memos and
+  follow-ups, and cited provisions, with or without `§` (`D3:206.5`, `206.5`, `s 1707B`). A provision cited in full
+  comes first.
 - A banner says when LocalMemo's Python files changed after the server started (`restart_needed` in `/api/env`).
 - **Client matters:** a private matter groups a client's case files (TXT, MD, PDF, DOCX, HTML, XML).
   - Files and their extracted text are kept in `matters/<id>/` (git-ignored) and never leave the machine.

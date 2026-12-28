@@ -328,3 +328,52 @@
   border-top: 1px solid var(--border);
   margin: 1.3em 0;
 }
+
+/* Print / Save as PDF: only the printable memo (ChatThread.tsx), over as many pages as it needs, in light
+   colours whatever the theme. */
+@page {
+  margin: 0.75in;
+}
+@media print {
+  [data-print-hide],
+  [data-sonner-toaster],
+  [data-slot="dropdown-menu-content"],
+  [data-slot="context-menu-content"],
+  [data-slot="tooltip-content"] {
+    display: none !important;
+  }
+  html,
+  body,
+  #root,
+  [data-print-root] {
+    display: block !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #fff !important;
+    color: #111 !important;
+    color-scheme: light;
+  }
+  [data-print-document] {
+    --background: #ffffff;
+    --foreground: #111111;
+    --muted: #f5f4f0;
+    --muted-foreground: #555555;
+    --border: #d4d1c7;
+    --citation: #1d4ed8;
+    --citation-border: #93c5fd;
+    display: block !important;
+    background: #fff !important;
+    color: #111 !important;
+    color-scheme: light;
+    print-color-adjust: exact;
+  }
+  [data-print-document] :is(h1, h2, h3, h4, h5, h6) {
+    break-after: avoid;
+  }
+  /* A quote taller than a page still runs on to the next one. */
+  [data-print-document] :is(tr, blockquote) {
+    break-inside: avoid;
+  }
+}
