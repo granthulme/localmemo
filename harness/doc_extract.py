@@ -278,7 +278,7 @@ class _Word:
             elif tag in _NOTE_REFS:
                 kind, label = _NOTE_REFS[tag]
                 wid = child.get(_W + "id")
-                if wid in self.notes[kind]:
+                if wid is not None and wid in self.notes[kind]:
                     bits.append(f" [{label} {self.number(kind, wid)}]")
             elif tag == _W + "txbxContent":
                 boxes.append(child)
@@ -376,8 +376,9 @@ def _extract_docx(zf: zipfile.ZipFile) -> ExtractResult:
     for kind in ("footnote", "endnote", "comment"):
         root = part(f"word/{kind}s.xml", f"{kind}s")
         notes[kind] = {} if root is None else {
-            el.get(_W + "id"): el for el in root.iter(_W + kind)
-            if el.get(_W + "type") not in ("separator", "continuationSeparator", "continuationNotice")
+            wid: el for el in root.iter(_W + kind)
+            if (wid := el.get(_W + "id")) is not None
+            and el.get(_W + "type") not in ("separator", "continuationSeparator", "continuationNotice")
             and _has_text(el)}
         if kind != "comment":
             roots += notes[kind].values()

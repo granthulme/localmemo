@@ -268,8 +268,9 @@ function SpendTables({ usage }: { usage: UsageSummary }) {
       </div>
 
       <p className="text-[10.5px] text-muted-foreground">
-        Estimated from list prices per million tokens: ${rates.inputPerMillion} input, ${rates.cachedInputPerMillion}{" "}
-        cached input, ${rates.outputPerMillion} output (including reasoning). Your invoice may differ.
+        Estimated from list prices per million tokens: {formatUsd(rates.inputPerMillion)} input,{" "}
+        {formatUsd(rates.cachedInputPerMillion)} cached input, {formatUsd(rates.outputPerMillion)} output (including
+        reasoning). Your invoice may differ.
       </p>
     </>
   );

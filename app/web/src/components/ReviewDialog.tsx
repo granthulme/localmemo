@@ -1105,7 +1105,8 @@ export function ReviewDialog({ matter, open, onOpenChange, onApprove, onAddTerm,
     setRefused(null);
     setOverCapOk(false);
   }, [open, reviewId]);
-  const estimatedCost = matter.review?.estimatedCostUsd;
+  const reviewStats = summary.data ?? matter.review;
+  const estimatedCost = reviewStats?.estimatedCostUsd;
   const cap = settings.data;
   const expected =
     cap && usage.data && estimatedCost !== undefined
@@ -1617,10 +1618,10 @@ export function ReviewDialog({ matter, open, onOpenChange, onApprove, onAddTerm,
           )}
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-muted-foreground">
-              {matter.review && estimatedCost !== undefined && (
+              {reviewStats && estimatedCost !== undefined && (
                 <span className="mr-1 font-mono">
-                  {formatNumber(matter.review.outboundChars)} characters · ~
-                  {formatNumber(matter.review.estimatedSendTokens)} tokens · ~{formatUsd(estimatedCost)} est. (input
+                  {formatNumber(reviewStats.outboundChars)} characters · ~
+                  {formatNumber(reviewStats.estimatedSendTokens)} tokens · ~{formatUsd(estimatedCost)} est. (input
                   only; output is extra).{" "}
                 </span>
               )}

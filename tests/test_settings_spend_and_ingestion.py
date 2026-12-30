@@ -521,6 +521,15 @@ class WordText(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn("1 Word comment(s)", warnings[0])
 
+    def test_notes_without_id_are_ignored(self):
+        bad = docx(para("Clause", '<w:r><w:footnoteReference/></w:r>'),
+                   footnotes=word("footnotes", f'<w:footnote>{para("Stray")}</w:footnote>'
+                                               f'<w:footnote w:id="2">{para("Valid")}</w:footnote>'))
+        text, _ = self.read(bad)
+        self.assertNotIn("[fn.", text)
+        self.assertNotIn("Stray", text)
+        self.assertIn("[Footnote 1] Valid", text)
+
     def test_tracked_changes(self):
         text, (warning,) = self.read(docx(
             para("Keep ", f"<w:ins>{run('added')}</w:ins><w:del><w:r><w:delText>gone</w:delText></w:r></w:del>")
