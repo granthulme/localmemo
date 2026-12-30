@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import server  # noqa: E402
 import build_demo_bundle as bdb  # noqa: E402
+from isolation import isolate_class  # noqa: E402
 from test_public_docs import HOME_PATH_RE, SECRET_PATTERNS  # noqa: E402
 
 MANIFEST = json.loads((ROOT / "demo" / "manifest.json").read_text(encoding="utf-8"))
@@ -34,6 +35,7 @@ def _items_flat(groups):
 class DemoBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        isolate_class(cls)
         cls.httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()

@@ -13,6 +13,24 @@ The server reads `.env` itself at start-up (a variable already set in the shell 
 
 Live questions need Ollama running with the local model. The model is the one picked in Settings, else `LOCALMEMO_MODEL` from `.env`, else the one recommended for this computer's hardware.
 
+## Settings, spend and the monthly budget
+
+Settings are kept in `settings.json` in the repository root (git-ignored, owner-only permissions), so every browser on this computer sees the same ones. Settings an older version kept in the browser are moved there once. `GET /api/settings` returns them (`persisted` is false until something is saved) and `PATCH /api/settings` changes one or more:
+
+| Setting | Values | Default |
+|---|---|---|
+| `localModel` | an Ollama model name; `""` for the default above | `""` |
+| `contextWindow` | 32768, 65536 or 131072 tokens | 65536 |
+| `monthlyBudgetUsd` | 0 (no cap) to 100,000 | 50 |
+| `budgetEnforcement` | `warn` or `block` | `warn` |
+
+- `contextWindow` applies to research questions and follow-ups. The redaction model and the OCR check always use 8,192 tokens.
+- `localModel` is also the redaction model, unless `SAVANT_NAMES_MODEL` is set. A redaction that is running keeps the model it started with.
+- **Spend:** each completed Savant call adds one line to `runs/usage.jsonl` (git-ignored): time, matter or document id, token counts and estimated cost. It never holds a matter name, a file name or any text. `GET /api/usage[?month=YYYY-MM]` gives the month's totals (months are in UTC), public against client mapping, the cost of each matter, all-time totals and the latest calls. Deleting a matter keeps its spend, shown as "Deleted matter". If a line cannot be written, the map goes on and its log says so.
+- **Prices** are estimates at SubQ Savant 1.5 standard rates, in USD per million tokens: $0.10 input, $0.01 cached input, $0.50 output (reasoning included). To change them, set `SAVANT_INPUT_USD_PER_M`, `SAVANT_CACHED_INPUT_USD_PER_M` or `SAVANT_OUTPUT_USD_PER_M` in `.env`. Lines already written keep the cost they were given.
+- **Budget:** "Approve and send" is checked against the month's spend, sends under way and this send's estimated input (its output is not known yet). Over the cap, `POST /api/matters/<id>/approve` answers 409 with `code: "budget_exceeded"` and the review stays as it is. With `warn` you can confirm and send (`confirmBudget: true`); with `block` you must raise the cap first.
+- **Command line:** `build_map.py` and `build_terms.py` record what they spend, but are never stopped by the budget. `map_private_test.py`, a benchmark, does not record.
+
 ## Demo data (no setup needed)
 
 A fresh clone has no `runs/` (git-ignored), so its own "Past research" starts empty. The launch screen therefore offers **Go to workspace** or **View demo data**, and the demo is always reachable from **Settings → Demo data** (with **Exit demo** in the banner and in Settings).
@@ -64,10 +82,30 @@ A fresh clone has no `runs/` (git-ignored), so its own "Past research" starts em
   follow-ups, and cited provisions, with or without `§` (`D3:206.5`, `206.5`, `s 1707B`). A provision cited in full
   comes first.
 - A banner says when LocalMemo's Python files changed after the server started (`restart_needed` in `/api/env`).
-- **Client matters:** a private matter groups a client's case files (TXT, MD, PDF, DOCX, HTML, XML).
+- **Client matters:** a private matter groups a client's case files (TXT, MD, PDF, DOCX, EML, CSV, XLSX, HTML, XML).
+  - What is read from each (`harness/doc_extract.py`, standard library only). Anything left out or worth checking is
+    shown as a warning under the file:
+    - **Word (`.docx`):** paragraphs, tables (cells joined by ` | `), text boxes, content controls, footnotes,
+      endnotes, comments, headers and footers. Unaccepted insertions are kept and deletions left out, with a warning.
+      Word's automatic clause numbers are not in the file's text, so they are missing: save as PDF in Word if you need
+      them for citations. Notes are numbered 1, 2, 3 in order; custom symbols and numbering that restarts in each
+      section are not reproduced.
+    - **Email (`.eml`):** the main headers and the body. Attachments, attached emails included, are listed but not
+      read: upload them separately. Outlook `.msg` files are refused: save as `.eml` or PDF.
+    - **CSV and Excel (`.csv`, `.xlsx`):** one line for each row, up to 50,000 rows. Excel dates, times and durations
+      are written out (`2026-03-14`, `09:00:00`, `30:00:00`); a date Excel cannot show stays a number, with a warning.
+      Formulas give their last saved value. Hidden sheets, rows and columns are included, with a warning.
+    - Text over 12 million characters is refused, not cut short.
+  - A Word file added by an older version says so, with **Read again** (`POST /api/matters/<id>/files/<fid>/reextract`).
+    The matter needs a new map only if the text changed.
+  - The category of a file can be changed in its row (`PATCH /api/matters/<id>/files/<fid>` with `{"category"}`). It is
+    part of what Savant reads, so a mapped matter must be prepared again; changing it back restores the map without a
+    new call.
+  - Click a file's name to preview its extracted text with line numbers and search
+    (`GET /api/matters/<id>/files/<fid>/text?from=&count=&q=`). PDFs and images also have **Open original**.
   - Files and their extracted text are kept in `matters/<id>/` (git-ignored) and never leave the machine.
   - "Redact and review" redacts every file on this machine (the matter's redaction list, patterns, and a local
-    name model in Ollama, `qwen3.5:4b` by default or `SAVANT_NAMES_MODEL`) and checks the outgoing text.
+    name model in Ollama, the local model unless `SAVANT_NAMES_MODEL` is set) and checks the outgoing text.
     Nothing is sent yet: the matter waits for approval.
   - "Review redaction" shows each file's original and redacted text side by side, with every replacement marked,
     and a search box that counts a term in both. A term still present can be added to the redaction list, which

@@ -2,7 +2,7 @@
 
 This checklist tracks every backend capability that the redesigned UI in `app/web/` models on the client side today, and needs wired into `app/server.py` and `harness/` once the UI design is finalized.
 
-> **Current state:** §§1–5 are done (plan: `docs/plans/matters-backend.md`). Client matters live in `matters/<id>/` (git-ignored) and are served by `app/server.py` through `harness/matters.py`; `src/lib/matters.ts` calls the API. Before anything is sent, the user reviews and approves the redaction (`docs/plans/redaction-review.md`, `src/components/ReviewDialog.tsx`). §6 is still open.
+> **Current state:** §§1–6 are done (plans: `docs/plans/matters-backend.md`, and `docs/plans/settings-spend-and-ingestion.md` for §6). Client matters live in `matters/<id>/` (git-ignored) and are served by `app/server.py` through `harness/matters.py`; `src/lib/matters.ts` calls the API. Before anything is sent, the user reviews and approves the redaction (`docs/plans/redaction-review.md`, `src/components/ReviewDialog.tsx`). Settings live in `settings.json` in the repository root and the spend ledger in `runs/usage.jsonl`; both are git-ignored.
 
 ---
 
@@ -22,7 +22,7 @@ This checklist tracks every backend capability that the redesigned UI in `app/we
 ## 2. Case File Ingestion & Categorization
 
 - [x] **File upload endpoint:** `POST /api/matters/<id>/files` (multipart/form-data or raw stream, 127.0.0.1-only):
-  - Extract clean plain text locally for `.pdf` (via `pypdf`), `.docx`, `.txt`, `.md`, `.xml`, `.html`.
+  - Extract clean plain text locally for `.pdf` (via `pypdf`), `.docx`, `.eml`, `.csv`, `.xlsx`, `.txt`, `.md`, `.xml`, `.html`.
   - Compute SHA-256 content hash per file so identical files are never re-sent to Savant.
   - Store legal document category (`Statute / Regulation`, `Contract / Agreement`, `Pleadings & Motions`, `Discovery / Exhibits`, `Research & Authorities`).
   - Mark `matter.map_status = "needs_remap"` whenever files are added or removed.
@@ -40,7 +40,7 @@ This checklist tracks every backend capability that the redesigned UI in `app/we
 ## 4. Asking over a client matter
 
 - [x] **`POST /api/ask` takes `matter:<id>`** for a mapped client matter, and follow-ups work on it (plan: `docs/plans/ask-own-matters.md`). The local model answers from the corpus frozen at map time; nothing is sent.
-- [x] **No readers in the product:** live questions are answered by the local model only (`harness/chat.py`); the evaluation readers are not part of this repository. The default local model comes from `LOCALMEMO_MODEL` in `.env`, else the hardware recommendation.
+- [x] **No readers in the product:** live questions are answered by the local model only (`harness/chat.py`); the evaluation readers are not part of this repository. The default local model is the one saved in Settings, else `LOCALMEMO_MODEL` in `.env`, else the hardware recommendation.
 - [ ] **Ad-hoc attachments on a single chat** (not planned: files belong in a client matter, so Savant maps them once).
 
 ## 5. Source Citations Across Multi-File Matters
@@ -49,10 +49,10 @@ This checklist tracks every backend capability that the redesigned UI in `app/we
 
 ## 6. Settings Persistence & Savant API Spend Ledger
 
-- [ ] **Settings endpoint (`GET/PATCH /api/settings`):**
-  - Persist default local Ollama model (`qwen3.5:4b`, `qwen3.5:9b`, etc.), local context window, and monthly spend alert cap on disk (e.g. `settings.json`, git-ignored) rather than browser `localStorage`.
-  - Pass the configured `localModel` and `contextWindow` automatically into `POST /api/ask`.
-- [ ] **Savant API usage & spend ledger (`GET /api/usage`):**
-  - Log exact input/output/reasoning token counts and estimated USD cost for every SubQ Savant API call (mapping calls only; research is local) into a local append-only `runs/usage.jsonl` ledger.
+- [x] **Settings endpoint (`GET/PATCH /api/settings`):**
+  - Persist default local Ollama model (`qwen3.5:4b`, `qwen3.5:9b`, etc.), local context window, and monthly spend alert cap on disk (`settings.json` in the repository root, git-ignored, written by `harness/settings_store.py`) rather than browser `localStorage`. Values an older version kept in the browser are moved over once.
+  - The interface sends the configured `localModel` with `POST /api/ask`. The server reads `contextWindow` from `settings.json` itself, for questions and follow-ups; the request cannot set it.
+- [x] **Savant API usage & spend ledger (`GET /api/usage`):**
+  - Log exact input/output/reasoning token counts and estimated USD cost for every SubQ Savant API call (mapping calls only; research is local) into a local append-only `runs/usage.jsonl` ledger (`harness/usage_ledger.py`). It holds ids and numbers, never names or text.
   - Surface month-to-date total spend, one-time public-law mapping vs. client matter mapping, and per-matter cost breakdown in `SettingsView.tsx`.
-  - Enforce optional soft/hard monthly spend alert cap before dispatching new Savant mapping calls.
+  - Enforce optional soft/hard monthly spend alert cap before dispatching new Savant mapping calls for a client matter.

@@ -1,3 +1,5 @@
+import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   BookOpenIcon,
   CpuIcon,
@@ -39,44 +41,26 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatNumber } from "@/lib/api";
+import { fetchUsage, formatNumber } from "@/lib/api";
 import type { Scope } from "@/lib/hash-route";
+import { formatWhen } from "@/lib/matters";
 import type { LocalSettings } from "@/lib/settings";
-import { computeSpendSummary } from "@/lib/spend";
-import type { EnvironmentInfo } from "@/lib/types";
+import { budgetStatus, formatUsd, parseBudgetInput } from "@/lib/spend";
+import type { EnvironmentInfo, UsageSummary } from "@/lib/types";
 
 interface SettingsViewProps {
   env?: EnvironmentInfo;
   settings: LocalSettings;
-  onUpdateSettings: (patch: Partial<LocalSettings>) => void;
+  /** The settings have been read from the server; until then they are the defaults and cannot be changed. */
+  settingsReady: boolean;
+  onUpdateSettings: (patch: Partial<LocalSettings>) => Promise<void>;
   scope: Scope;
   onViewDemo: () => void;
   onExitDemo: () => void;
 }
 
-const SAMPLE_SPEND_LEDGER = [
-  {
-    date: "Dec 14",
-    matter: "Federal Acquisition Regulation",
-    operation: "Initial 4M-context map (public)",
-    tokens: 1_639_769,
-    costUsd: 2.46,
-  },
-  {
-    date: "Dec 14",
-    matter: "Corporations Act 2001 (Cth)",
-    operation: "Initial 4M-context map (public)",
-    tokens: 1_980_000,
-    costUsd: 2.97,
-  },
-  {
-    date: "Dec 13",
-    matter: "Client matter (redacted)",
-    operation: "Client matter map, after review",
-    tokens: 42_310,
-    costUsd: 0.06,
-  },
-];
+/** Saves a change and says so, or says why it could not. Resolves to whether it was saved. */
+type SaveSettings = (patch: Partial<LocalSettings>, done: string) => Promise<boolean>;
 
 /** Value of the Select option that follows the server's recommendation. */
 const RECOMMENDED = "__recommended__";
@@ -87,11 +71,214 @@ const CONTEXT_WINDOWS: Record<string, string> = {
   "131072": "131,072 tokens (16 GB+ memory)",
 };
 
-const SPEND = computeSpendSummary(SAMPLE_SPEND_LEDGER);
+const ENFORCEMENT: Record<string, string> = {
+  warn: "Soft warning (ask me first)",
+  block: "Hard block (never send)",
+};
+
+const DEMO_NOTICE = "Demo mode is read-only. Exit the demo to see and change your own settings.";
+
+const callCount = (n: number) => `${formatNumber(n)} Savant call${n === 1 ? "" : "s"}`;
+
+function Kpi({ label, usd, note }: { label: string; usd: number; note: string }) {
+  return (
+    <div className="rounded-lg border border-border bg-background/60 p-3">
+      <span className="text-[11px] text-muted-foreground">{label}</span>
+      <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">{formatUsd(usd)}</div>
+      <span className="text-[10.5px] text-muted-foreground">{note}</span>
+    </div>
+  );
+}
+
+/** The month's totals, the monthly cap and the latest Savant calls, from the server's own ledger. */
+function SpendPanel({ settings, ready, save }: { settings: LocalSettings; ready: boolean; save: SaveSettings }) {
+  const usage = useQuery({ queryKey: ["usage"], queryFn: () => fetchUsage(), refetchOnMount: "always" });
+  return (
+    <>
+      {usage.isLoading && <p className="text-xs text-muted-foreground">Loading…</p>}
+      {usage.error && (
+        <p className="text-xs text-destructive">
+          {usage.error instanceof Error ? usage.error.message : "Could not load the spend."}
+        </p>
+      )}
+      {usage.data && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Kpi label="Month-to-date" usd={usage.data.mtd.totalUsd} note="Estimated USD" />
+          <Kpi label="Public law maps" usd={usage.data.mtd.publicUsd} note={callCount(usage.data.mtd.publicCount)} />
+          <Kpi label="Client matter maps" usd={usage.data.mtd.clientUsd} note={callCount(usage.data.mtd.clientCount)} />
+        </div>
+      )}
+      <BudgetEditor settings={settings} ready={ready} save={save} mtdUsd={usage.data?.mtd.totalUsd} />
+      {usage.data && <SpendTables usage={usage.data} />}
+    </>
+  );
+}
+
+function BudgetEditor({
+  settings,
+  ready,
+  save,
+  mtdUsd,
+}: {
+  settings: LocalSettings;
+  ready: boolean;
+  save: SaveSettings;
+  mtdUsd?: number;
+}) {
+  const cap = settings.monthlyBudgetUsd;
+  const [budgetDraft, setBudgetDraft] = React.useState(String(cap));
+  React.useEffect(() => setBudgetDraft(String(cap)), [cap]);
+
+  // Only on blur or Enter, and an empty or invalid box is no change: clearing it must not turn a cap off.
+  const commit = async () => {
+    const next = parseBudgetInput(budgetDraft);
+    if (next === null || next === cap) {
+      setBudgetDraft(String(cap));
+      return;
+    }
+    const done = next === 0 ? "Monthly cap turned off" : `Monthly cap set to ${formatUsd(next)}`;
+    if (!(await save({ monthlyBudgetUsd: next }, done))) setBudgetDraft(String(cap));
+  };
+
+  const status = budgetStatus(mtdUsd ?? 0, 0, cap, settings.budgetEnforcement);
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-border bg-background/40 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="font-medium text-foreground">Monthly spend cap (USD)</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            type="number"
+            min={0}
+            max={100000}
+            step="any"
+            value={budgetDraft}
+            onChange={(e) => setBudgetDraft(e.target.value)}
+            onBlur={() => void commit()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur(); // the blur saves it
+            }}
+            disabled={!ready}
+            aria-label="Monthly budget cap in USD"
+            className="h-7 w-24 font-mono text-xs"
+          />
+          <Select
+            value={settings.budgetEnforcement}
+            onValueChange={(val) => {
+              if (val === "warn" || val === "block")
+                void save({ budgetEnforcement: val }, `Monthly cap: ${ENFORCEMENT[val].toLowerCase()}`);
+            }}
+            disabled={!ready}
+          >
+            <SelectTrigger size="sm" aria-label="What happens at the monthly cap" className="text-xs">
+              <SelectValue>{(value: string) => ENFORCEMENT[value] ?? value}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {Object.entries(ENFORCEMENT).map(([value, label]) => (
+                  <SelectItem key={value} value={value} className="text-xs">
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      {cap > 0 ? (
+        mtdUsd !== undefined && (
+          <>
+            <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
+              <div className="h-full bg-egress transition-all" style={{ width: `${status.pct}%` }} />
+            </div>
+            <div className="flex justify-between font-mono text-[10.5px] tabular-nums text-muted-foreground">
+              <span>{status.pct.toFixed(1)}% used</span>
+              <span>Remaining: {formatUsd(status.remainingUsd)}</span>
+            </div>
+          </>
+        )
+      ) : (
+        <p className="text-[11px] text-muted-foreground">No cap: 0 turns it off.</p>
+      )}
+    </div>
+  );
+}
+
+function SpendTables({ usage }: { usage: UsageSummary }) {
+  const { rates } = usage;
+  if (usage.entries.length === 0)
+    return (
+      <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+        No Savant mapping calls recorded yet. Local research and follow-ups cost nothing.
+      </div>
+    );
+  return (
+    <>
+      {usage.byMatter.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <h4 className="text-xs font-medium text-foreground">This month by matter</h4>
+          <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
+            {usage.byMatter.map((m) => (
+              <li key={`${m.kind}/${m.targetId}`} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
+                <span className="min-w-0 truncate text-foreground">{m.name}</span>
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {callCount(m.calls)} · {formatNumber(m.inputTokens + m.outputTokens)} tokens ·{" "}
+                  <span className="text-foreground">{formatUsd(m.costUsd)}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-1.5">
+        <h4 className="text-xs font-medium text-foreground">Recent Savant calls</h4>
+        <div className="max-h-96 overflow-y-auto rounded-lg border border-border">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-muted/35 hover:bg-muted/35">
+                <TableHead className="h-8 pl-3 text-[11px]">Date</TableHead>
+                <TableHead className="h-8 text-[11px]">Matter</TableHead>
+                <TableHead className="h-8 text-[11px]">Operation</TableHead>
+                <TableHead className="h-8 text-right text-[11px]">Tokens</TableHead>
+                <TableHead className="h-8 pr-3 text-right text-[11px]">Est. cost</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {usage.entries.map((e, i) => (
+                <TableRow key={`${e.ts}/${i}`}>
+                  <TableCell className="py-2 pl-3 font-mono text-[11px] text-muted-foreground">
+                    {formatWhen(e.ts)}
+                  </TableCell>
+                  <TableCell className="max-w-48 truncate py-2 text-xs font-medium text-foreground">
+                    {e.targetName}
+                  </TableCell>
+                  <TableCell className="py-2 text-xs text-muted-foreground">{e.operationLabel}</TableCell>
+                  <TableCell className="py-2 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {e.estimated_tokens_only && "~"}
+                    {formatNumber(e.input_tokens + e.output_tokens)}
+                  </TableCell>
+                  <TableCell className="py-2 pr-3 text-right font-mono text-xs tabular-nums text-foreground">
+                    {formatUsd(e.estimated_cost_usd)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </div>
+
+      <p className="text-[10.5px] text-muted-foreground">
+        Estimated from list prices per million tokens: ${rates.inputPerMillion} input, ${rates.cachedInputPerMillion}{" "}
+        cached input, ${rates.outputPerMillion} output (including reasoning). Your invoice may differ.
+      </p>
+    </>
+  );
+}
 
 export function SettingsView({
   env,
   settings,
+  settingsReady,
   onUpdateSettings,
   scope,
   onViewDemo,
@@ -100,10 +287,16 @@ export function SettingsView({
   const inDemo = scope === "demo";
   const localModels = env?.local_models ?? [];
   const ollamaOnline = env?.ollama === "running";
-  const budgetPct =
-    settings.monthlyBudgetUsd > 0
-      ? Math.min(100, (SPEND.total / settings.monthlyBudgetUsd) * 100)
-      : 0;
+  const save: SaveSettings = async (patch, done) => {
+    try {
+      await onUpdateSettings(patch);
+      toast.success(done);
+      return true;
+    } catch (err) {
+      toast.error(err instanceof Error && err.message ? err.message : "Could not save the setting.");
+      return false;
+    }
+  };
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -157,15 +350,10 @@ export function SettingsView({
                     value={settings.localModel || RECOMMENDED}
                     onValueChange={(val) => {
                       if (!val) return;
-                      if (val === RECOMMENDED) {
-                        onUpdateSettings({ localModel: "", localModelExplicit: false });
-                        toast.success("Using the recommended model");
-                        return;
-                      }
-                      onUpdateSettings({ localModel: val, localModelExplicit: true });
-                      toast.success(`Default local model set to ${val}`);
+                      if (val === RECOMMENDED) void save({ localModel: "" }, "Using the recommended model");
+                      else void save({ localModel: val }, `Default local model set to ${val}`);
                     }}
-                    disabled={!ollamaOnline}
+                    disabled={!ollamaOnline || !settingsReady}
                   >
                     <SelectTrigger
                       id="settings-local-model"
@@ -209,9 +397,9 @@ export function SettingsView({
                     value={String(settings.contextWindow)}
                     onValueChange={(val) => {
                       if (!val) return;
-                      onUpdateSettings({ contextWindow: Number(val) });
-                      toast.success("Local context window updated");
+                      void save({ contextWindow: Number(val) }, "Local context window updated");
                     }}
+                    disabled={!settingsReady}
                   >
                     <SelectTrigger
                       id="settings-ctx"
@@ -232,11 +420,13 @@ export function SettingsView({
                     </SelectContent>
                   </Select>
                   <FieldDescription>
-                    Each statutory unit is read in a fresh context of ~3,000
-                    tokens.
+                    Used for local research and follow-ups (each statutory unit
+                    is read in a fresh context). Redaction and OCR checks always
+                    use 8,192 tokens.
                   </FieldDescription>
                 </Field>
               </div>
+              {inDemo && <p className="text-xs text-muted-foreground">{DEMO_NOTICE}</p>}
 
               <Separator />
 
@@ -266,9 +456,6 @@ export function SettingsView({
                 <DollarSignIcon className="size-4 text-egress" />
                 Savant mapping spend
               </CardTitle>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                Sample data
-              </Badge>
             </div>
             <CardDescription className="text-xs">
               Savant maps each document once. Research and follow-ups run on
@@ -277,127 +464,11 @@ export function SettingsView({
           </CardHeader>
 
           <CardContent className="flex flex-col gap-4">
-            {/* Spend KPIs */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="rounded-lg border border-border bg-background/60 p-3">
-                <span className="text-[11px] text-muted-foreground">
-                  Month-to-date
-                </span>
-                <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">
-                  ${SPEND.total.toFixed(2)}
-                </div>
-                <span className="font-mono text-[10.5px] text-muted-foreground">
-                  of ${settings.monthlyBudgetUsd.toFixed(2)} budget
-                </span>
-              </div>
-
-              <div className="rounded-lg border border-border bg-background/60 p-3">
-                <span className="text-[11px] text-muted-foreground">
-                  Public law maps
-                </span>
-                <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">
-                  ${SPEND.publicSpend.toFixed(2)}
-                </div>
-                <span className="text-[10.5px] text-muted-foreground">
-                  {SPEND.publicCount} statute{SPEND.publicCount === 1 ? "" : "s"} mapped
-                </span>
-              </div>
-
-              <div className="rounded-lg border border-border bg-background/60 p-3">
-                <span className="text-[11px] text-muted-foreground">
-                  Client matter maps
-                </span>
-                <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">
-                  ${SPEND.clientSpend.toFixed(2)}
-                </div>
-                <span className="text-[10.5px] text-muted-foreground">
-                  {SPEND.clientCount} matter{SPEND.clientCount === 1 ? "" : "s"} mapped
-                </span>
-              </div>
-            </div>
-
-            {/* Budget bar + cap editor */}
-            <div className="flex flex-col gap-2 rounded-lg border border-border bg-background/40 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-foreground">
-                  Monthly spend alert cap (USD)
-                </span>
-                <div className="flex items-center gap-2">
-                  <Input
-                    type="number"
-                    min={5}
-                    max={5000}
-                    step={5}
-                    value={settings.monthlyBudgetUsd}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        monthlyBudgetUsd: Math.max(
-                          1,
-                          Number(e.target.value) || 0
-                        ),
-                      })
-                    }
-                    aria-label="Monthly budget cap in USD"
-                    className="h-7 w-24 font-mono text-xs"
-                  />
-                </div>
-              </div>
-              <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
-                <div
-                  className="h-full bg-egress transition-all"
-                  style={{ width: `${Math.max(2, budgetPct)}%` }}
-                />
-              </div>
-              <div className="flex justify-between font-mono text-[10.5px] tabular-nums text-muted-foreground">
-                <span>{budgetPct.toFixed(1)}% used</span>
-                <span>
-                  Remaining: $
-                  {Math.max(0, settings.monthlyBudgetUsd - SPEND.total).toFixed(
-                    2
-                  )}
-                </span>
-              </div>
-            </div>
-
-            {/* Recent Savant API Ledger */}
-            <div className="overflow-hidden rounded-lg border border-border">
-              <Table>
-                <TableHeader>
-                  <TableRow className="bg-muted/35 hover:bg-muted/35">
-                    <TableHead className="h-8 pl-3 text-[11px]">Date</TableHead>
-                    <TableHead className="h-8 text-[11px]">Matter</TableHead>
-                    <TableHead className="h-8 text-[11px]">Operation</TableHead>
-                    <TableHead className="h-8 text-right text-[11px]">
-                      Tokens
-                    </TableHead>
-                    <TableHead className="h-8 pr-3 text-right text-[11px]">
-                      Cost
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {SAMPLE_SPEND_LEDGER.map((row, idx) => (
-                    <TableRow key={idx}>
-                      <TableCell className="py-2 pl-3 font-mono text-[11px] text-muted-foreground">
-                        {row.date}
-                      </TableCell>
-                      <TableCell className="py-2 text-xs font-medium text-foreground">
-                        {row.matter}
-                      </TableCell>
-                      <TableCell className="py-2 text-xs text-muted-foreground">
-                        {row.operation}
-                      </TableCell>
-                      <TableCell className="py-2 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
-                        {formatNumber(row.tokens)}
-                      </TableCell>
-                      <TableCell className="py-2 pr-3 text-right font-mono text-xs tabular-nums text-foreground">
-                        ${row.costUsd.toFixed(2)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+            {inDemo ? (
+              <p className="text-xs text-muted-foreground">{DEMO_NOTICE}</p>
+            ) : (
+              <SpendPanel settings={settings} ready={settingsReady} save={save} />
+            )}
           </CardContent>
         </Card>
 

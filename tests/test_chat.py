@@ -18,11 +18,13 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "harness"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import chat  # noqa: E402
 import memo_pipeline as mp  # noqa: E402
 import run_branches as rb  # noqa: E402
 import server  # noqa: E402
+from isolation import isolate_class  # noqa: E402
 
 HAVE_FAR = (rb.bi.EXTRACT_DIR / "far.txt").is_file()
 
@@ -158,6 +160,7 @@ class Routes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
+        isolate_class(cls)
         cls.runs = Path(cls.tmp.name) / "runs"
         cls.env = Path(cls.tmp.name) / ".env"
         cls.patches = [mock.patch.object(server, "RUNS", cls.runs),

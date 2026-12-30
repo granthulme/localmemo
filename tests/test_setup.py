@@ -21,10 +21,12 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import config  # noqa: E402
 import hardware  # noqa: E402
 import install  # noqa: E402
+from isolation import isolate  # noqa: E402
 
 
 def _write_many(path, key, n):
@@ -126,6 +128,7 @@ class OllamaHost(unittest.TestCase):
         self.assertEqual(h("http://[::1]:11434"), "http://[::1]:11434")
 
     def test_local_model_order(self):
+        isolate(self)                    # nothing picked in Settings
         with mock.patch.dict(os.environ, {"LOCALMEMO_MODEL": "qwen3.5:9b"}):
             self.assertEqual(config.local_model(), "qwen3.5:9b")
         with mock.patch.dict(os.environ, {"LOCALMEMO_MODEL": ""}), \

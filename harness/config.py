@@ -6,7 +6,9 @@ Standard library only, so install.py can use it before the virtual environment e
 - write_env(path, updates, remove): change keys in place, keeping every other line, under a lock
   that both install.py and the server take, then replace the file atomically with mode 0600.
 - ollama_host(): OLLAMA_HOST normalised to a full http://host:port URL.
-- local_model(): LOCALMEMO_MODEL, else the hardware recommendation, else qwen3.5:4b.
+- server_default_model(): LOCALMEMO_MODEL, else the hardware recommendation, else qwen3.5:4b.
+- local_model(): the model picked in Settings (settings.json), else server_default_model().
+- context_window(): the context size for local research and follow-ups, from Settings.
 """
 from __future__ import annotations
 
@@ -197,6 +199,23 @@ def recommendation() -> dict:
 
 
 def local_model() -> str:
+    """The app's local model: the one picked in Settings, else server_default_model()."""
+    try:
+        import settings_store                   # here, not at the top: it imports this module
+        chosen = settings_store.load()["localModel"]
+    except Exception:  # noqa: BLE001 - settings must never stop install.py or the app
+        chosen = ""
+    return chosen or server_default_model()
+
+
+def context_window() -> int:
+    """Tokens of context for local research and follow-ups. Redaction and OCR checks have their own, fixed size."""
+    import settings_store
+    return settings_store.load()["contextWindow"]
+
+
+def server_default_model() -> str:
+    """The model used when none is picked in Settings."""
     chosen = (os.environ.get("LOCALMEMO_MODEL") or "").strip()
     if chosen:
         return chosen

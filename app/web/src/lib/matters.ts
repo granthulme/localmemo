@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { openOcrSettings } from "./ocr";
 import { toUtf16 } from "./reviewSelection";
-import type { DocId } from "./types";
+import type { DocId, FileTextWindow } from "./types";
 import * as uploadNotices from "./uploadNotices";
 
 export type MatterKind = "public_authority" | "client_matter";
@@ -27,6 +27,9 @@ export const CATEGORIES = [
   "Client's Statement of Facts",
 ] as const;
 export type FileCategory = (typeof CATEGORIES)[number];
+
+/** The categories a user can give a file; the last one is only for their own answers. */
+export const EDITABLE_CATEGORIES = CATEGORIES.filter((c) => c !== "Client's Statement of Facts");
 
 export const ENTITY_KINDS: { value: EntityKind; label: string }[] = [
   { value: "PERSON", label: "Person" },
@@ -74,6 +77,10 @@ export interface CaseFileItem {
   textStatus?: TextStatus;
   textError?: string | null;
   ocr?: FileOcr | null;
+  /** What the extracted text leaves out, or what to check in it. */
+  extractWarnings?: string[];
+  /** A Word file read by an older version, which missed tables, notes and more: offer to read it again. */
+  legacyDocx?: boolean;
 }
 
 /** A redaction prepared on this machine and waiting for the user's approval. */
@@ -84,6 +91,10 @@ export interface ReviewSummary {
   files: number;
   outboundChars: number;
   estimatedTokens: number;
+  /** Input tokens of the request itself: more than the new text when Savant goes on from an earlier one. */
+  estimatedSendTokens?: number;
+  /** What that input costs. Output is extra and not known before the send. */
+  estimatedCostUsd?: number;
   warnings: string[];
   skippedFiles?: number;
   skippedFileNames?: string[];
@@ -279,7 +290,7 @@ export interface UploadResult {
 export type ApiError = Error & { status?: number; code?: string; data?: Record<string, unknown> };
 
 /** File types that can be added to a matter; images and image-only PDFs are read with OCR. */
-export const ACCEPTED_FILES = ".pdf,.txt,.md,.docx,.xml,.html,.png,.jpg,.jpeg,.tif,.tiff,.webp";
+export const ACCEPTED_FILES = ".pdf,.txt,.md,.docx,.xml,.html,.eml,.csv,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.webp";
 
 const LEGACY_STORAGE_KEY = "savant-client-matters-v1";
 
@@ -327,6 +338,47 @@ function jsonInit(method: string, body?: unknown): RequestInit {
 }
 
 const mpath = (id: string) => `/api/matters/${encodeURIComponent(id)}`;
+const fpath = (matterId: string, fileId: string) => `${mpath(matterId)}/files/${encodeURIComponent(fileId)}`;
+
+export interface FilePatch {
+  skipRedaction?: boolean;
+  category?: FileCategory;
+}
+
+export function updateFile(matterId: string, fileId: string, patch: FilePatch) {
+  return api<{ matter: Matter }>(fpath(matterId, fileId), jsonInit("PATCH", patch));
+}
+
+/** Read a stored Word file again with the present version. `changed` is false when its text is the same. */
+export function reextractFile(matterId: string, fileId: string) {
+  return api<{ changed: boolean; matter: Matter }>(`${fpath(matterId, fileId)}/reextract`, { method: "POST" });
+}
+
+/** Numbered lines of a file's extracted text, and with `q` the lines that hold it. */
+export function fetchFileText(
+  matterId: string,
+  fileId: string,
+  opts: { from?: number; count?: number; q?: string } = {},
+  signal?: AbortSignal
+) {
+  const query = new URLSearchParams();
+  if (opts.from !== undefined) query.set("from", String(opts.from));
+  if (opts.count !== undefined) query.set("count", String(opts.count));
+  if (opts.q) query.set("q", opts.q);
+  return api<FileTextWindow>(`${fpath(matterId, fileId)}/text${query.size ? `?${query}` : ""}`, { signal });
+}
+
+/** The figures of a send refused because of the monthly cap (409 budget_exceeded). */
+export interface BudgetRefusal {
+  budgetUsd: number;
+  enforcement: "warn" | "block";
+  projectedUsd: number;
+}
+
+export function budgetRefusal(err: unknown): BudgetRefusal | null {
+  const e = err as ApiError | null;
+  return e?.code === "budget_exceeded" ? (e.data as unknown as BudgetRefusal) : null;
+}
 
 export type ReviewEditOp =
   | { op: "keep"; term: string }
@@ -465,6 +517,7 @@ export function useMattersStore(enabled = true) {
         delete streams.current[matterId];
         void refresh();
         void queryClient.invalidateQueries({ queryKey: ["env"] });       // is the server out of date?
+        void queryClient.invalidateQueries({ queryKey: ["usage"] });     // a send may have cost something
       };
       es.onmessage = (msg) => {
         let ev: { kind: string; text?: string; chars?: number; skipped?: boolean; canRetry?: boolean; blocked?: boolean; problems?: number; questions?: number };
@@ -635,10 +688,19 @@ export function useMattersStore(enabled = true) {
     [refresh]
   );
 
-  const setFileRedaction = React.useCallback(
-    async (matterId: string, fileId: string, skipRedaction: boolean) => {
-      await api(`${mpath(matterId)}/files/${encodeURIComponent(fileId)}`, jsonInit("PATCH", { skipRedaction }));
+  const saveFile = React.useCallback(
+    async (matterId: string, fileId: string, patch: FilePatch) => {
+      await updateFile(matterId, fileId, patch);
       await refresh();
+    },
+    [refresh]
+  );
+
+  const readFileAgain = React.useCallback(
+    async (matterId: string, fileId: string) => {
+      const { changed } = await reextractFile(matterId, fileId);
+      await refresh();
+      return changed;
     },
     [refresh]
   );
@@ -675,7 +737,7 @@ export function useMattersStore(enabled = true) {
   );
 
   const approveMatter = React.useCallback(
-    async (matterId: string, reviewId: string) => {
+    async (matterId: string, reviewId: string, opts: { confirmBudget?: boolean } = {}) => {
       setProgress((p) => {
         const { [matterId]: _old, ...rest } = p;
         return rest;
@@ -683,11 +745,15 @@ export function useMattersStore(enabled = true) {
       try {
         const { job } = await api<{ job: string }>(
           `${mpath(matterId)}/approve`,
-          jsonInit("POST", { reviewId })
+          jsonInit("POST", opts.confirmBudget ? { reviewId, confirmBudget: true } : { reviewId })
         );
         follow(matterId, job);
       } catch (e) {
-        const err = e as Error & { status?: number };
+        const err = e as ApiError;
+        if (budgetRefusal(err)) {
+          err.message = "Nothing was sent: this would go over your monthly Savant cap.";
+          throw err;
+        }
         if (err.status === 409 || err.status === 404) {
           await refresh();
           throw new Error("The redaction changed since you opened it; review it again.");
@@ -721,7 +787,8 @@ export function useMattersStore(enabled = true) {
     createMatter,
     addFiles,
     removeFile,
-    setFileRedaction,
+    saveFile,
+    readFileAgain,
     editReview,
     updateMatter,
     saveIntake,

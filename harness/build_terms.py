@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import build_map as bm  # noqa: E402
+import usage_ledger  # noqa: E402
 
 
 def build_terms_prompt(title: str, text: str, slice_parts: list[dict]) -> str:
@@ -136,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     client = openai.OpenAI(api_key=key, base_url=bm.BASE_URL, max_retries=0, timeout=3600)
     stats = {"input_tokens": 0, "output_tokens": 0}
     lock = threading.Lock()
+    on_usage = usage_ledger.recorder("public", f"public_{args.kind}", args.doc_id, bm.MODEL)
     started = time.monotonic()
 
     def job(n: int, slice_parts: list[dict]):
@@ -147,7 +149,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             make = build_terms_prompt if args.kind == "terms" else build_situations_prompt
             obj = bm.call_json(client, make(title, text, slice_parts), args.effort,
-                               f"TERMS {n}", stats, lock, parser=parse_terms, raw_path=path)
+                               f"TERMS {n}", stats, lock, parser=parse_terms, raw_path=path,
+                               on_usage=on_usage)
         except Exception as exc:  # noqa: BLE001 - one slice must not stop the rest
             print(f"  TERMS {n}: failed ({type(exc).__name__}: {exc})", flush=True)
             return n, None

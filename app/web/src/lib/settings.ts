@@ -1,84 +1,79 @@
 import * as React from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { fetchSettings, patchSettings } from "./api";
+import type { Scope } from "./hash-route";
+import { buildMigrationPatch } from "./settingsMigration";
+import type { LocalSettings } from "./types";
 
-export interface LocalSettings {
-  /** "" means "use the server's default" (the model install.py chose, or the hardware recommendation). */
-  localModel: string;
-  /** True only after the user picked a model in Settings. */
-  localModelExplicit: boolean;
-  contextWindow: number;
-  monthlyBudgetUsd: number;
-  strictRedactionCheck: boolean;
-}
+export type { LocalSettings } from "./types";
 
-const STORAGE_KEY = "localmemo-settings-v2";
-const OLD_KEY = "incamera-settings-v1";
+// Where this browser kept its settings before the server did.
+const OLD_KEYS = [
+  { key: "localmemo-settings-v2", version: 2 },
+  { key: "incamera-settings-v1", version: 1 },
+] as const;
 
 const DEFAULT_SETTINGS: LocalSettings = {
   localModel: "",
-  localModelExplicit: false,
   contextWindow: 65536,
   monthlyBudgetUsd: 50,
-  strictRedactionCheck: true,
+  budgetEnforcement: "warn",
 };
 
-/**
- * Settings from an older version. v1 saved localModel "qwen3.5:4b" on first load whether or not the user
- * chose it, so a v1 "qwen3.5:4b" means "use the server default". v1's defaultReader is dropped: LocalMemo
- * has no cloud readers.
- */
-export function migrate(raw: Record<string, unknown> | null, version: 1 | 2): LocalSettings {
-  if (!raw) return { ...DEFAULT_SETTINGS };
-  const out: LocalSettings = { ...DEFAULT_SETTINGS };
-  if (typeof raw.contextWindow === "number") out.contextWindow = raw.contextWindow;
-  if (typeof raw.monthlyBudgetUsd === "number") out.monthlyBudgetUsd = raw.monthlyBudgetUsd;
-  if (typeof raw.strictRedactionCheck === "boolean") out.strictRedactionCheck = raw.strictRedactionCheck;
-  const model = typeof raw.localModel === "string" ? raw.localModel : "";
-  const explicit = version === 2 && raw.localModelExplicit === true;
-  if (explicit && model) {
-    out.localModel = model;
-    out.localModelExplicit = true;
-  } else if (version === 1 && model && model !== "qwen3.5:4b") {
-    // A v1 value other than the old automatic default can only have been picked by the user.
-    out.localModel = model;
-    out.localModelExplicit = true;
+function readOldSettings(): Partial<LocalSettings> | null {
+  try {
+    for (const { key, version } of OLD_KEYS) {
+      const raw = window.localStorage.getItem(key);
+      if (raw) return buildMigrationPatch(JSON.parse(raw) as Record<string, unknown>, version);
+    }
+  } catch {
+    // no storage, or not JSON: nothing to bring over
   }
-  return out;
+  return null;
 }
 
-function loadSettings(): LocalSettings {
+function dropOldSettings() {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (raw) return migrate(JSON.parse(raw) as Record<string, unknown>, 2);
-    const old = window.localStorage.getItem(OLD_KEY);
-    if (old) {
-      window.localStorage.removeItem(OLD_KEY);
-      return migrate(JSON.parse(old) as Record<string, unknown>, 1);
-    }
+    for (const { key } of OLD_KEYS) window.localStorage.removeItem(key);
   } catch {
     // ignore storage errors
   }
-  return { ...DEFAULT_SETTINGS };
 }
 
-export function useLocalSettings() {
-  const [settings, setSettings] = React.useState<LocalSettings>(() =>
-    loadSettings()
-  );
-
-  React.useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-    } catch {
-      // ignore storage errors
-    }
-  }, [settings]);
+/** The settings the server keeps (settings.json). The demo never reads or changes them. */
+export function useLocalSettings(scope: Scope) {
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: ["settings"],
+    queryFn: fetchSettings,
+    enabled: scope === "workspace",
+  });
 
   const updateSettings = React.useCallback(
-    (patch: Partial<LocalSettings>) => {
-      setSettings((prev) => ({ ...prev, ...patch }));
+    async (patch: Partial<LocalSettings>): Promise<void> => {
+      const saved = await patchSettings(patch);
+      queryClient.setQueryData(["settings"], saved);
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["env"] });
     },
-    []
+    [queryClient]
   );
 
-  return { settings, updateSettings };
+  // Once: nothing is saved on the server yet, so bring over what this browser kept.
+  const migrated = React.useRef(false);
+  const unsaved = scope === "workspace" && query.data?.persisted === false;
+  React.useEffect(() => {
+    if (!unsaved || migrated.current) return;
+    migrated.current = true;
+    const patch = readOldSettings();
+    if (!patch) return;
+    updateSettings(patch).then(dropOldSettings, (err: unknown) => {
+      const why = err instanceof Error && err.message ? ` (${err.message})` : "";
+      toast.error(`Your earlier settings could not be moved to the server${why}.`);
+    });
+  }, [unsaved, updateSettings]);
+
+  const data = scope === "workspace" ? query.data : undefined;
+  return { settings: data ?? DEFAULT_SETTINGS, settingsReady: Boolean(data), updateSettings };
 }

@@ -21,12 +21,14 @@ from xml.etree import ElementTree
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "harness"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import chat  # noqa: E402
 import export_memo as ex  # noqa: E402
 import matters  # noqa: E402
 import search_runs as sr  # noqa: E402
 import server  # noqa: E402
+from isolation import isolate  # noqa: E402
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 NAME = "Draft_<v2>_*final*.pdf"
@@ -322,6 +324,7 @@ class Http(unittest.TestCase):
         cls.httpd.server_close()
 
     def setUp(self):
+        isolate(self)
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.runs = self.tmp / "runs"

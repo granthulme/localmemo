@@ -55,6 +55,8 @@ import ocr  # noqa: E402
 import run_branches as rb  # noqa: E402
 import run_local as rl  # noqa: E402
 import search_runs  # noqa: E402
+import settings_store  # noqa: E402
+import usage_ledger  # noqa: E402
 
 # Dictation is optional: a broken or missing import never stops the server.
 sys.path.insert(0, str(_APP))
@@ -450,7 +452,7 @@ def source(doc_id: str, key: str) -> dict:
 # ---------------------------------------------------------------- live jobs
 
 def _local_model(model_name: str) -> rb.Model:
-    return rb.Model(model_name, config.ollama_host(), 65536, show_fn=rl.ollama_show)
+    return rb.Model(model_name, config.ollama_host(), config.context_window(), show_fn=rl.ollama_show)
 
 
 def _model_folder(model_name: str) -> str:
@@ -947,13 +949,16 @@ def _savant_client():
 
 def start_map_job(matter_id: str) -> str:
     """Prepare: redact and check on this machine, then wait for approval. Never calls Savant."""
+    # Settled now: a change in Settings while the job runs must not make the review name another model than it used.
+    model_name = matters.names_model_name_default()
+    factory = NAMES_MODEL_FACTORY or (lambda name=model_name: matters.ollama_names_model(name))
     job_id, job, emit = _new_job("map", {"matter": matter_id})
     matters.begin_map(matter_id, job_id)          # raises MatterError on 400/404/409
     _register_job(job)
 
     def work():
         try:
-            matters.run_prepare(matter_id, emit, NAMES_MODEL_FACTORY or matters.ollama_names_model)
+            matters.run_prepare(matter_id, emit, factory, names_model_name=model_name)
         finally:
             _finish_job(job)
 
@@ -961,10 +966,11 @@ def start_map_job(matter_id: str) -> str:
     return job_id
 
 
-def start_send_job(matter_id: str, review_id) -> str:
+def start_send_job(matter_id: str, review_id, confirm_budget: bool = False) -> str:
     """Send exactly the approved preparation to Savant."""
     job_id, job, emit = _new_job("send", {"matter": matter_id})
-    rev = matters.begin_send(matter_id, job_id, review_id)   # the approval binding; raises 400/404/409
+    # The approval binding; raises 400/404/409.
+    rev = matters.begin_send(matter_id, job_id, review_id, confirm_budget=confirm_budget)
     _register_job(job)
 
     def work():
@@ -979,6 +985,7 @@ def start_send_job(matter_id: str, review_id) -> str:
                 return
             matters.run_send(matter_id, rev, emit, client)
         finally:
+            usage_ledger.release_budget(job_id)
             _finish_job(job)
 
     threading.Thread(target=work, daemon=True).start()
@@ -1017,7 +1024,8 @@ def environment() -> dict:
     except (OSError, ValueError):
         models, ollama = [], "not_running"
     rec = config.recommendation()
-    return {"default_model": config.local_model(),
+    return {"default_model": config.server_default_model(),
+            "context_window": config.context_window(),
             "recommendation": rec,
             "model_sizes_gb": dict(hardware.SIZES_GB),
             "ollama": ollama,
@@ -1029,6 +1037,21 @@ def environment() -> dict:
             "docs": [{"id": d, "title": _doc_field(d, "title")} for d in DOC_IDS],
             "demo_available": demo_available(),
             "restart_needed": _code_state() != _CODE_AT_START}       # updated since this process started
+
+
+def usage_summary(month: str | None = None) -> dict:
+    """What Savant calls cost, with each matter's and document's present name."""
+    def name(kind: str, target_id: str) -> str:
+        try:
+            if kind == "public":
+                return _doc_field(target_id, "title") if target_id in DOC_IDS else target_id
+            return matters.get(target_id)["name"]
+        except (matters.MatterError, OSError, ValueError, KeyError):
+            return target_id if kind == "public" else "Deleted matter"
+    try:
+        return usage_ledger.summarize(usage_ledger.read_entries(), month, name)
+    except ValueError as e:
+        raise ChatError(HTTPStatus.BAD_REQUEST, str(e)) from None
 
 
 # ---------------------------------------------------------------- HTTP
@@ -1088,6 +1111,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(list_runs())
             if parts[1:2] == ["env"]:
                 return self._json(environment())
+            if parts[1:] == ["settings"]:
+                settings, persisted = settings_store.load_with_meta()
+                return self._json({**settings, "persisted": persisted})
+            if parts[1:] == ["usage"]:
+                asked = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+                return self._json(usage_summary((asked.get("month") or [None])[0]))
             if parts[1:] == ["matters"]:
                 return self._json({"public": matters.PUBLIC_AUTHORITIES,
                                    "client": [matters.to_wire(m) for m in matters.list_matters()]})
@@ -1101,6 +1130,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"lines": matters.ocr_lines(parts[2], parts[4])})
             if parts[1] == "matters" and len(parts) == 6 and parts[3] == "files" and parts[5] == "raw":
                 return self._raw_file(parts[2], parts[4])
+            if parts[1] == "matters" and len(parts) == 6 and parts[3] == "files" and parts[5] == "text":
+                return self._get_file_text(parts[2], parts[4])
             if parts[1] == "matters" and len(parts) == 9 and parts[3] == "files" and parts[5] == "ocr" \
                     and parts[8] == "image":
                 return self._png(matters.ocr_line_image(parts[2], parts[4], *self._ocr_position(parts[6:8])))
@@ -1222,6 +1253,26 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(urlparse(self.path).query)
         return self._json(explorer.context(parts[2], (q.get("pair") or [None])[0], (q.get("side") or [None])[0]))
 
+    @staticmethod
+    def _window_numbers(asked: dict) -> dict[str, int]:
+        """?from= and ?count= as whole numbers, those that were given."""
+        numbers = {}
+        for name in ("from", "count"):
+            if name in asked:
+                if not re.fullmatch(r"-?[0-9]{1,9}", asked[name][0]):
+                    raise ChatError(HTTPStatus.BAD_REQUEST, f"{name} must be a whole number")
+                numbers[name] = int(asked[name][0])
+        if numbers.get("count", 1) < 1:
+            raise ChatError(HTTPStatus.BAD_REQUEST, "count must be at least 1")
+        return numbers
+
+    def _get_file_text(self, mid: str, fid: str):
+        """/api/matters/<id>/files/<fid>/text?from=&count=&q= : a file's extracted text, to this computer only."""
+        asked = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+        numbers = self._window_numbers(asked)
+        return self._json(matters.file_text_window(mid, fid, numbers.get("from", 1), numbers.get("count", 200),
+                                                   (asked.get("q") or [None])[0]))
+
     def _get_document(self):
         """/api/document/<handle>/<key>?from=&count= . The key may hold an encoded slash, so the path is split
         before it is decoded."""
@@ -1229,15 +1280,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = [unquote(p) for p in url.path.split("/") if p]
         if len(parts) != 4 or not is_doc_handle(parts[2]):
             raise KeyError(url.path)
-        asked = parse_qs(url.query, keep_blank_values=True)
-        numbers = {}
-        for name in ("from", "count"):
-            if name in asked:
-                if not re.fullmatch(r"-?[0-9]{1,9}", asked[name][0]):
-                    return self._json({"error": f"{name} must be a whole number"}, HTTPStatus.BAD_REQUEST)
-                numbers[name] = int(asked[name][0])
-        if numbers.get("count", 1) < 1:
-            return self._json({"error": "count must be at least 1"}, HTTPStatus.BAD_REQUEST)
+        numbers = self._window_numbers(parse_qs(url.query, keep_blank_values=True))
         try:
             return self._json(document(parts[2], parts[3], numbers.get("from"), numbers.get("count", WINDOW)))
         except ChatError as e:
@@ -1323,6 +1366,9 @@ class Handler(BaseHTTPRequestHandler):
                          matters.to_wire(matters.answer_map_questions(parts[2], self._read_json_body()))),
                      "intake": lambda: self._json(matters.to_wire(matters.set_intake(parts[2], self._read_json_body()))),
                      "approve": lambda: self._post_approve(parts[2])}.get(parts[3])
+        if route is None and len(parts) == 6 and parts[:2] == ["api", "matters"] and parts[3] == "files" \
+                and parts[5] == "reextract":
+            route = lambda: self._post_reextract(parts[2], parts[4])  # noqa: E731
         if route is None and parts[:2] == ["api", "matters"] and parts[3:] == ["review", "discard"]:
             route = lambda: self._post_discard(parts[2])  # noqa: E731
         if route is None and parts[:2] == ["api", "matters"] and parts[3:] == ["review", "edit"]:
@@ -1338,6 +1384,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._gate():
             return None
         parts = [p for p in urlparse(self.path).path.split("/") if p]
+        if parts == ["api", "settings"]:
+            return self._matter_call(self._patch_settings)
         if len(parts) == 3 and parts[:2] == ["api", "matters"]:
             return self._matter_call(lambda: self._patch_matter(parts[2]))
         if len(parts) == 5 and parts[:2] == ["api", "matters"] and parts[3] == "files":
@@ -1409,9 +1457,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def _patch_file(self, mid: str, fid: str):
         body = self._read_json_body()
-        if set(body) != {"skipRedaction"}:
-            raise matters.MatterError(HTTPStatus.BAD_REQUEST, "expected only skipRedaction")
-        return self._json({"matter": matters.to_wire(matters.set_file_redaction(mid, fid, body["skipRedaction"]))})
+        fields = {"skipRedaction": "skip_redaction", "category": "category"}
+        if not body or set(body) - set(fields):
+            raise matters.MatterError(HTTPStatus.BAD_REQUEST, "expected skipRedaction, category or both")
+        m = matters.update_file(mid, fid, **{fields[k]: v for k, v in body.items()})
+        return self._json({"matter": matters.to_wire(m)})
+
+    def _post_reextract(self, mid: str, fid: str):
+        n = self._content_length(MAX_JSON_BYTES) if self.headers.get("Content-Length") else 0
+        self._read_exact(n)                      # read so the connection stays in step; never used
+        m, changed = matters.reextract_file(mid, fid)
+        return self._json({"changed": changed, "matter": matters.to_wire(m)})
+
+    def _patch_settings(self):
+        body = self._read_json_body()
+        if not body:
+            raise ChatError(HTTPStatus.BAD_REQUEST, "expected at least one setting")
+        try:
+            return self._json({**settings_store.update(body), "persisted": True})
+        except settings_store.SettingsError as e:
+            raise ChatError(HTTPStatus.BAD_REQUEST, str(e)) from None
 
     def _patch_ocr_line(self, mid: str, fid: str, position: list[str]):
         body = self._read_json_body()
@@ -1476,7 +1541,10 @@ class Handler(BaseHTTPRequestHandler):
             raise matters.MatterError(HTTPStatus.SERVICE_UNAVAILABLE,
                                       "Sending needs SUBQ_API_KEY in the server's environment.")
         body = self._read_json_body()
-        job = start_send_job(mid, body.get("reviewId"))
+        confirm = body.get("confirmBudget", False)
+        if set(body) - {"reviewId", "confirmBudget"} or not isinstance(confirm, bool):
+            raise matters.MatterError(HTTPStatus.BAD_REQUEST, "expected reviewId and, optionally, confirmBudget")
+        job = start_send_job(mid, body.get("reviewId"), confirm_budget=confirm)
         return self._json({"job": job}, HTTPStatus.ACCEPTED)
 
     def _post_discard(self, mid: str):

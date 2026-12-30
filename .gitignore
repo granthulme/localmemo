@@ -2,6 +2,8 @@
 .env
 .env.lock
 .env.*
+settings.json
+settings.json.lock
 runs/
 !demo/runs/
 matters/

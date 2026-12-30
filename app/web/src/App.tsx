@@ -90,12 +90,12 @@ function useThemeState() {
 export function App() {
   const queryClient = useQueryClient();
   const { theme, toggleTheme } = useThemeState();
-  const { settings, updateSettings } = useLocalSettings();
 
   const [route, setRoute] = React.useState<HashState>(() =>
     parseHash(window.location.hash)
   );
   const scope: Scope = route.scope;
+  const { settings, settingsReady, updateSettings } = useLocalSettings(scope);
   // The launch screen is for a plain launch only: a URL that already names a view goes straight to it.
   const launchEligible = React.useRef(
     window.location.hash.replace(/^#/, "") === ""
@@ -118,7 +118,8 @@ export function App() {
     createMatter,
     addFiles,
     removeFile,
-    setFileRedaction,
+    saveFile,
+    readFileAgain,
     editReview,
     updateMatter,
     saveIntake,
@@ -1077,6 +1078,7 @@ export function App() {
             <SettingsView
               env={envQuery.data}
               settings={settings}
+              settingsReady={settingsReady}
               onUpdateSettings={updateSettings}
               scope={scope}
               onViewDemo={() => switchScope("demo")}
@@ -1102,7 +1104,8 @@ export function App() {
               onAddFiles={addFiles}
               onRemoveFile={removeFile}
               onUpdateMatter={updateMatter}
-              onSetFileRedaction={setFileRedaction}
+              onUpdateFile={saveFile}
+              onReadFileAgain={readFileAgain}
               onEditReview={editReview}
               onDeleteMatter={handleDeleteMatter}
               onRemap={remapMatter}

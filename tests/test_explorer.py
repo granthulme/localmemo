@@ -15,9 +15,11 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, str(ROOT / "app"))
+sys.path.insert(0, str(ROOT / "tests"))
 import build_map as bm  # noqa: E402
 import explorer  # noqa: E402
 import matters  # noqa: E402
+from isolation import isolate  # noqa: E402
 
 FILE_A = ("1. Supply\nThe Supplier shall deliver the goods within 30 days of the order.\n"
           "2. Payment\nThe Cus-\ntomer shall pay ‘within 14 days’ of invoice.\n")
@@ -39,6 +41,7 @@ def mod(quote, kind="override", silent=True, ref="cl 9"):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        isolate(self)
         self.tmp = Path(tempfile.mkdtemp())
         self._old = (matters.MATTERS_DIR, explorer.MAPS_DIR, explorer.EXTRACT_DIR)
         matters.MATTERS_DIR = self.tmp / "matters"
