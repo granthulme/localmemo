@@ -21,12 +21,9 @@ import secrets
 import shutil
 import threading
 import uuid
-import zipfile
 from datetime import datetime, timezone
-from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable
-from xml.etree import ElementTree
 
 import sys
 
@@ -36,11 +33,14 @@ sys.path.insert(0, str(HERE))
 
 import build_index as bi  # noqa: E402
 import build_map as bm  # noqa: E402
+import doc_extract  # noqa: E402
 import intake  # noqa: E402
 import merge_suggestions as ms  # noqa: E402
 import name_links as nl  # noqa: E402
 import ocr  # noqa: E402  (standard library only at import; the OCR packages load when OCR runs)
 import redact  # noqa: E402
+import usage_ledger  # noqa: E402
+from doc_extract import _decode, _normalise_text, _TextFromHTML  # noqa: E402,F401
 
 MATTERS_DIR = ROOT / "matters"
 PIPELINE_VERSION = 6                         # bump when redaction or the map instructions change: forces a re-map
@@ -48,7 +48,7 @@ TITLE = "Client matter"                      # the only title Savant ever sees
 CHARS_PER_TOKEN = 3.2                        # legal text, as in run_branches.py
 MAX_PROMPT_TOKENS = 3_200_000                # leaves >= 0.8M of the 4M window for output
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-MAX_DOCX_XML_BYTES = 20 * 1024 * 1024
+MAX_DOCX_XML_BYTES = doc_extract.MAX_DOCX_XML_BYTES
 
 
 def names_model_name_default() -> str:
@@ -60,7 +60,7 @@ def names_model_name_default() -> str:
 CATEGORIES = ("Statute / Regulation", "Contract / Agreement", "Pleadings & Motions",
               "Discovery / Exhibits", "Research & Authorities")
 HEADER_CATEGORIES = CATEGORIES + (intake.CATEGORY,)        # the last is only ever given to the user's own answers
-TEXT_EXTENSIONS = (".txt", ".md", ".pdf", ".docx", ".html", ".htm", ".xml")
+TEXT_EXTENSIONS = (".txt", ".md", ".pdf", ".docx", ".html", ".htm", ".xml", ".eml", ".csv", ".xlsx")
 EXTENSIONS = TEXT_EXTENSIONS + ocr.IMAGE_EXTENSIONS       # images are read with OCR
 ENTITY_KINDS = ("PERSON", "PARTY", "PLACE", "MATTER_REF", "OTHER")
 STATUSES = ("pending", "needs_remap", "mapping", "awaiting_review", "sending", "mapped", "failed")
@@ -336,7 +336,10 @@ def to_wire(m: dict) -> dict:
         "files": [{"id": f["id"], "name": f["name"], "sizeBytes": f["size_bytes"], "category": f["category"],
                    "ext": f["ext"], "chars": f["chars"], "addedAt": f["added_at"],
                    "skipRedaction": bool(f.get("skip_redaction")), "intake": bool(f.get("intake")),
-                   "textStatus": text_status(f), "textError": f.get("text_error"), "ocr": _ocr_wire(f)}
+                   "textStatus": text_status(f), "textError": f.get("text_error"), "ocr": _ocr_wire(f),
+                   "legacyDocx": (f.get("ext") == ".docx"
+                                  and (f.get("extract_version") or 0) < doc_extract.DOCX_EXTRACT_VERSION),
+                   "extractWarnings": f.get("extract_warnings") or []}
                   for f in m.get("files", [])],
     }
 
@@ -604,6 +607,9 @@ def clean_filename(name) -> str:
 
 def file_ext(name: str) -> str:
     ext = Path(name).suffix.lower()
+    if ext == ".msg":
+        raise MatterError(415, "Outlook .msg files are not supported yet; save the email as .eml or PDF and "
+                               "upload that.")
     if ext not in EXTENSIONS:
         raise MatterError(415, f"unsupported file type {ext or '(none)'}; use {', '.join(EXTENSIONS)}")
     return ext
@@ -620,6 +626,8 @@ def infer_category(name: str) -> str:
         return "Discovery / Exhibits"
     if re.search(r"(act|statute|code|cfr|reg|bill)", lower):
         return "Statute / Regulation"
+    if lower.endswith((".eml", ".xlsx", ".csv")):
+        return "Discovery / Exhibits"
     return "Research & Authorities"
 
 
@@ -629,46 +637,6 @@ def check_category(category) -> str | None:
     if category not in CATEGORIES:
         raise MatterError(400, f"category must be one of: {'; '.join(CATEGORIES)}")
     return category
-
-
-class _TextFromHTML(HTMLParser):
-    BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article",
-             "table", "ul", "ol", "blockquote", "pre", "title"}
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
-        self.skip = 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style"):
-            self.skip += 1
-        elif tag in self.BLOCK:
-            self.parts.append("\n")
-
-    def handle_endtag(self, tag):
-        if tag in ("script", "style"):
-            self.skip = max(0, self.skip - 1)
-        elif tag in self.BLOCK:
-            self.parts.append("\n")
-
-    def handle_data(self, data):
-        if not self.skip:
-            self.parts.append(data)
-
-
-def _decode(data: bytes) -> str:
-    try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return data.decode("latin-1")
-
-
-def _normalise_text(text: str) -> str:
-    """The clean-up every extracted text gets, whether it came from a text layer or from OCR."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
-    text = re.sub(r"[ \t]+\n", "\n", text)
-    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def _pdf_pages(data: bytes) -> tuple[list[str], list]:
@@ -686,63 +654,50 @@ def _pdf_pages(data: bytes) -> tuple[list[str], list]:
         raise MatterError(422, f"the PDF could not be read ({type(exc).__name__})") from None
 
 
-def extract_text(data: bytes, ext: str) -> str:
-    """Plain text from an uploaded file that needs no OCR, on this machine. Raises MatterError 415/422."""
-    ext = ext.lower()
-    if ext in (".txt", ".md"):
-        text = _decode(data)
-    elif ext == ".pdf":
-        text = "\n".join(_pdf_pages(data)[0])
-    elif ext == ".docx":
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                try:
-                    info = zf.getinfo("word/document.xml")
-                except KeyError:
-                    raise MatterError(422, "not a Word document (word/document.xml is missing)") from None
-                if info.file_size > MAX_DOCX_XML_BYTES:
-                    raise MatterError(422, "the Word document's text part is too large")
-                xml = zf.read(info)
-            root = ElementTree.fromstring(xml)
-        except MatterError:
-            raise
-        except (zipfile.BadZipFile, ElementTree.ParseError, OSError, ValueError) as exc:
-            raise MatterError(422, f"the Word document could not be read ({type(exc).__name__})") from None
-        w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-        paras = []
-        for p in root.iter(f"{w}p"):
-            bits = []
-            for el in p.iter():
-                if el.tag == f"{w}t" and el.text:
-                    bits.append(el.text)
-                elif el.tag == f"{w}tab":
-                    bits.append("\t")
-                elif el.tag in (f"{w}br", f"{w}cr"):
-                    bits.append("\n")
-            paras.append("".join(bits))
-        text = "\n".join(paras)
-    elif ext in (".html", ".htm", ".xml"):
-        parser = _TextFromHTML()
-        parser.feed(_decode(data))
-        parser.close()
-        text = "".join(parser.parts)
-    else:
-        raise MatterError(415, f"unsupported file type {ext}")
+def _finish_text(text: str, empty: str) -> str:
+    """The clean-up and checks every text read without OCR gets."""
     text = _normalise_text(text)
     if not text:
-        raise MatterError(422, "no extractable text: the file is empty")
+        raise MatterError(422, f"no extractable text: {empty}")
+    try:
+        doc_extract.check_length(text)
+    except doc_extract.ExtractError as exc:
+        raise MatterError(exc.status, exc.message) from None
     return text + "\n"
 
 
-def classify(data: bytes, ext: str) -> tuple[str, Any]:
+def extract_document(data: bytes, ext: str) -> doc_extract.ExtractResult:
+    """Plain text, and warnings about it, from an uploaded file that needs no OCR, on this machine. Raises
+    MatterError 415/422."""
+    ext = ext.lower()
+    if ext == ".pdf":
+        found = doc_extract.ExtractResult("\n".join(_pdf_pages(data)[0]))
+    else:
+        try:
+            found = doc_extract.extract(data, ext)
+        except doc_extract.ExtractError as exc:
+            raise MatterError(exc.status, exc.message) from None
+    return doc_extract.ExtractResult(_finish_text(found.text, "the file is empty"), found.warnings)
+
+
+def extract_text(data: bytes, ext: str) -> str:
+    """extract_document without its warnings."""
+    return extract_document(data, ext).text
+
+
+def classify(data: bytes, ext: str, warnings: list[str] | None = None) -> tuple[str, Any]:
     """("text", text) for a file read now, or ("needs_ocr", {"kind", "pages", "total"}) for one that
     needs OCR: an image, or a PDF with a page that is a picture, has almost no text, or has a broken text
-    layer. A PDF that needs no OCR is extracted exactly as before."""
+    layer. A PDF that needs no OCR is extracted exactly as before. `warnings`, if given, receives the
+    extraction's warnings."""
     ext = ext.lower()
     if ext in ocr.IMAGE_EXTENSIONS:
         return "needs_ocr", {"kind": "image"}
     if ext != ".pdf":
-        return "text", extract_text(data, ext)
+        found = extract_document(data, ext)
+        if warnings is not None:
+            warnings.extend(found.warnings)
+        return "text", found.text
     texts, pages = _pdf_pages(data)
     flags = []
     for page, text in zip(pages, texts):
@@ -752,10 +707,7 @@ def classify(data: bytes, ext: str) -> tuple[str, Any]:
             flags.append(False)
     if any(flags):
         return "needs_ocr", {"kind": "pdf", "pages": [i for i, f in enumerate(flags) if f], "total": len(pages)}
-    text = _normalise_text("\n".join(texts))
-    if not text:
-        raise MatterError(422, "no extractable text: the PDF's pages are blank")
-    return "text", text + "\n"
+    return "text", _finish_text("\n".join(texts), "the PDF's pages are blank")
 
 
 def _ocr_required(kind: str, st: dict) -> MatterError:
@@ -802,7 +754,8 @@ def add_file(mid: str, filename: str, data: bytes, category: str | None) -> tupl
         for f in m["files"]:
             if f["sha256"] == sha:
                 return f, m, True
-        kind, found = classify(data, ext)     # before anything is written
+        warnings: list[str] = []
+        kind, found = classify(data, ext, warnings)     # before anything is written
         plan = _ocr_plan(found, data) if kind == "needs_ocr" else None
         folder = _folder(mid)
         fid = f"f-{sha[:16]}"
@@ -817,6 +770,12 @@ def add_file(mid: str, filename: str, data: bytes, category: str | None) -> tupl
                 f["text_status"], f["ocr"] = "reading", plan
             else:
                 _write_text(text_path, found)
+            if warnings:
+                f["extract_warnings"] = warnings
+            if ext == ".docx":
+                # Also in matter_hash: a file an older version read, removed and added again, is mapped again.
+                f["extract_version"] = doc_extract.DOCX_EXTRACT_VERSION
+                f["text_sha256"] = hashlib.sha256(found.encode("utf-8")).hexdigest()
             m["files"].append(f)
             _drop_review(mid, m)
             m["updated_at"] = f["added_at"]
@@ -929,27 +888,128 @@ def remove_file(mid: str, fid: str) -> dict:
         return m
 
 
-def set_file_redaction(mid: str, fid: str, skip) -> dict:
-    """Choose whether a file is redacted (the default) or sent to Savant exactly as it is."""
+UNSET: Any = object()
+
+
+def _file_or_404(m: dict, fid) -> dict:
+    hit = _entry(m, fid) if isinstance(fid, str) and FILE_ID.match(fid) else None
+    if hit is None:
+        raise MatterError(404, "not found")
+    return hit
+
+
+def update_file(mid: str, fid: str, *, skip_redaction=UNSET, category=UNSET) -> dict:
+    """Change whether a file is redacted (the default) or sent to Savant exactly as it is, its category, or both."""
     if not isinstance(fid, str) or not FILE_ID.match(fid):
         raise MatterError(404, "not found")
-    if not isinstance(skip, bool):
+    if skip_redaction is not UNSET and not isinstance(skip_redaction, bool):
         raise MatterError(400, "skipRedaction must be true or false")
+    if category is not UNSET and category not in CATEGORIES:
+        raise MatterError(400, f"category must be one of: {'; '.join(CATEGORIES)}")
     with lock(mid):
         _refuse_if_active(mid)
         m = _load(mid)
-        hit = next((f for f in m["files"] if f["id"] == fid), None)
-        if hit is None:
-            raise MatterError(404, "not found")
-        if skip and hit.get("intake"):
-            raise MatterError(409, "your answers are always redacted")
-        if bool(hit.get("skip_redaction")) == skip:
+        hit = _file_or_404(m, fid)
+        if hit.get("intake"):
+            if skip_redaction is True:
+                raise MatterError(409, "your answers are always redacted")
+            if category is not UNSET:
+                raise MatterError(409, "the category of your answers cannot be changed")
+        changes = {}
+        if skip_redaction is not UNSET and bool(hit.get("skip_redaction")) != skip_redaction:
+            changes["skip_redaction"] = skip_redaction
+        if category is not UNSET and hit["category"] != category:
+            changes["category"] = category
+        if not changes:
             return m                                    # no change: keep the review
-        hit["skip_redaction"] = skip
+        hit.update(changes)
         _drop_review(mid, m)
         m["updated_at"] = _now()
         _save(m)
         return m
+
+
+def set_file_redaction(mid: str, fid: str, skip) -> dict:
+    """Choose whether a file is redacted (the default) or sent to Savant exactly as it is."""
+    return update_file(mid, fid, skip_redaction=skip)
+
+
+def reextract_file(mid: str, fid: str) -> tuple[dict, bool]:
+    """Read a stored Word file again, as an older version missed tables, notes and more. Returns (matter, whether
+    its text changed). Only a changed text makes the matter need a map."""
+    with lock(mid):
+        m = _load(mid)
+        f = _file_or_404(m, fid)
+        _refuse_if_active(mid)
+        if f["ext"] != ".docx":
+            raise MatterError(400, "only Word (.docx) files can be read again")
+        folder = _folder(mid)
+        try:
+            data = _inside(folder, f"files/{fid}.docx").read_bytes()
+        except FileNotFoundError:
+            raise MatterError(409, "The original file is missing; remove it and add it again.") from None
+        found = extract_document(data, ".docx")
+        text_path = _inside(folder, f"text/{fid}.txt")
+        changed = not text_path.is_file() or text_path.read_text(encoding="utf-8") != found.text
+        f["extract_version"] = doc_extract.DOCX_EXTRACT_VERSION
+        f.pop("extract_warnings", None)
+        if found.warnings:
+            f["extract_warnings"] = found.warnings
+        if changed:
+            _write_text(text_path, found.text)
+            f["chars"] = len(found.text)
+            f["text_sha256"] = hashlib.sha256(found.text.encode("utf-8")).hexdigest()
+            _drop_review(mid, m)
+        m["updated_at"] = _now()
+        _save(m)
+        return m, changed
+
+
+MAX_TEXT_LINES = 1000
+MAX_TEXT_MATCHES = 100
+MAX_MATCH_CHARS = 240
+
+
+def _around(line: str, start: int, end: int) -> str:
+    """The line, or the part of a long line around a match, in at most MAX_MATCH_CHARS characters."""
+    if len(line) <= MAX_MATCH_CHARS:
+        return line.strip()
+    room = MAX_MATCH_CHARS - 2                          # for the two ellipses
+    a = max(0, min(start - max(0, room - (end - start)) // 2, len(line) - room))
+    b = a + room
+    return ("…" if a else "") + line[a:b].strip() + ("…" if b < len(line) else "")
+
+
+def file_text_window(mid: str, fid: str, start: int = 1, count: int = 200, query: str | None = None) -> dict:
+    """Numbered lines of a file's extracted text, and the lines that hold `query`. Only a line feed ends a line, so
+    the numbers are those of /api/document and the review."""
+    query = (query or "").strip()
+    if len(query) > 200:
+        raise MatterError(400, "search for at most 200 characters")
+    m = _load(mid)
+    f = _file_or_404(m, fid)
+    if text_status(f) != "ready":
+        raise MatterError(409, "this file is still being read" if text_status(f) == "reading"
+                          else "this file could not be read")
+    try:
+        text = _inside(_folder(mid), f"text/{fid}.txt").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise MatterError(404, "not found") from None
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    total = len(lines)
+    first = max(1, min(start, max(1, total)))
+    last = min(total, first + max(1, min(count, MAX_TEXT_LINES)) - 1)
+    out = {"fileId": fid, "name": f["name"], "category": f["category"], "ext": f["ext"], "chars": len(text),
+           "total": total, "first": first, "last": last, "lines": lines[first - 1:last],
+           "extractWarnings": f.get("extract_warnings") or [], "hasRaw": f["ext"] in RAW_TYPES}
+    if query:
+        pat = re.compile(re.escape(query), re.I)
+        hits = [(n, line, hit) for n, line in enumerate(lines, 1) if (hit := pat.search(line))]
+        out["matches"] = [{"line": n, "text": _around(line, *hit.span())} for n, line, hit in hits[:MAX_TEXT_MATCHES]]
+        out["matchesTotal"] = len(hits)
+    return out
 
 
 # ------------------------------------------------------------------ OCR: background reading, then a check
@@ -1869,11 +1929,19 @@ def _review_or_409(mid: str, review_id: str | None = None) -> dict:
     return rev
 
 
+def _send_tokens(rev: dict) -> int:
+    """Estimated input tokens of the request that would be sent: the whole conversation when Savant goes on from an
+    earlier one."""
+    return rev.get("estimated_send_tokens") or rev.get("estimated_tokens") or 0
+
+
 def _review_summary(mid: str) -> dict | None:
     rev = current_review(mid)
     if rev is None:
         return None
+    send_tokens = _send_tokens(rev)
     return {"reviewId": rev["review_id"], "createdAt": rev["created_at"],
+            "estimatedSendTokens": send_tokens, "estimatedCostUsd": usage_ledger.estimate_cost_usd(send_tokens),
             "replacements": sum(f["replacements"] for f in rev["files"]), "files": len(rev["files"]),
             "outboundChars": rev["outbound_chars"], "estimatedTokens": rev["estimated_tokens"],
             "warnings": rev["warnings"], "blocked": _blocked(rev),
@@ -2008,8 +2076,12 @@ def _continuation(m: dict, r: redact.Redactor, red_bodies: list[str]) -> str | N
     if any(t not in (turn.get("exact") or []) and t in said for t in m.get("exact_redactions") or []):
         return None
     text = _facts_message(m, headers_for(m["files"]), red_bodies)
-    size = len(text) + sum(len(json.dumps(x, ensure_ascii=False)) for x in turn["items"])
-    return text if size / CHARS_PER_TOKEN <= MAX_PROMPT_TOKENS else None
+    return text if _continue_size(text, turn) / CHARS_PER_TOKEN <= MAX_PROMPT_TOKENS else None
+
+
+def _continue_size(text: str, turn: dict) -> int:
+    """Characters sent when `text` goes on from `turn`: the whole conversation is sent again."""
+    return len(text) + sum(len(json.dumps(x, ensure_ascii=False)) for x in turn["items"])
 
 
 def _assemble_preparation(m: dict, names_model_name: str, h: str, r: redact.Redactor, bodies: list[str],
@@ -2033,7 +2105,7 @@ def _assemble_preparation(m: dict, names_model_name: str, h: str, r: redact.Reda
                          "replacements": len(sp), "chars": len(b), "redacted_chars": len(rb),
                          "redacted": not skip}
                         for f, sp, b, rb, skip in zip(m["files"], spans, bodies, red_bodies, skipped)],
-              "outbound_chars": len(prompt), "estimated_tokens": est,
+              "outbound_chars": len(prompt), "estimated_tokens": est, "estimated_send_tokens": est,
               "values_replaced": len(r.table),
               "kept": list(m.get("never_redact") or []),
               "skipped_names": [f["name"] for f, skip in zip(m["files"], skipped) if skip],
@@ -2044,7 +2116,9 @@ def _assemble_preparation(m: dict, names_model_name: str, h: str, r: redact.Reda
         files["continue.txt"] = more_facts
         review["continue_sha256"] = hashlib.sha256(more_facts.encode("utf-8")).hexdigest()
         review["continue_chars"] = len(more_facts)
-        review["turn_key"] = _load_turn(m["id"])["key"]
+        turn = _load_turn(m["id"])
+        review["turn_key"] = turn["key"]
+        review["estimated_send_tokens"] = math.ceil(_continue_size(more_facts, turn) / CHARS_PER_TOKEN)
     if _blocked(review):
         del files["prompt.txt"]
         review["prompt_sha256"] = None
@@ -2296,9 +2370,11 @@ def run_prepare(mid: str, emit: Callable[..., None], names_model_factory: Callab
 
 # ------------------------------------------------------------------ approve and send
 
-def begin_send(mid: str, job_id: str, review_id) -> dict:
+def begin_send(mid: str, job_id: str, review_id, *, confirm_budget: bool = False) -> dict:
     """The approval binding. Under the lock: the live preparation must be the one the user approved,
-    the matter must be unchanged since, and the prompt file intact. Then 'sending' + ACTIVE."""
+    the matter must be unchanged since, the prompt file intact, and the monthly budget must allow it (or the
+    user confirmed going over it). Then 'sending' + ACTIVE. The estimated cost stays reserved under job_id
+    until run_send records the real one."""
     if not isinstance(review_id, str) or not REVIEW_ID.match(review_id):
         raise MatterError(400, "reviewId is required")
     with lock(mid):
@@ -2320,16 +2396,40 @@ def begin_send(mid: str, job_id: str, review_id) -> dict:
             m["map_status"], m["map_error"] = "failed", "The prepared text was changed on disk; prepare again."
             _save(m)
             raise MatterError(409, "stale_review", status="failed")
-        m["map_status"] = "sending"
-        m["map_error"] = None
-        _save(m)
+        allowed, budget = usage_ledger.reserve_budget(job_id, _send_tokens(rev), confirm_budget=confirm_budget)
+        if not allowed:                       # before any change: the review stays as it is
+            raise MatterError(409, "budget_exceeded", code="budget_exceeded", **budget)
+        try:
+            m["map_status"] = "sending"
+            m["map_error"] = None
+            _save(m)
+        except BaseException:
+            usage_ledger.release_budget(job_id)
+            raise
         ACTIVE[mid] = job_id
+        rev["_reservation_id"] = job_id       # in memory only
         return rev
 
 
 def run_send(mid: str, rev: dict, emit: Callable[..., None], client) -> None:
     """Send exactly the approved prompt. begin_send() must have succeeded first."""
     keep_review = True
+
+    def release() -> None:
+        if rev.get("_reservation_id"):
+            usage_ledger.release_budget(rev["_reservation_id"])
+
+    def record_spend(raw: str, usage, size: int, resumed: bool) -> None:
+        """Before the reply is used, as it is paid for whatever it holds. Never fails the map."""
+        try:
+            operation = ("client_questions" if bm.parse_questions(raw) is not None
+                         else "client_resume" if resumed else "client_map")
+            usage_ledger.record_call(usage, kind="client", operation=operation, target_id=mid, model=bm.MODEL,
+                                     outbound_chars=size)
+        except Exception as exc:  # noqa: BLE001
+            emit("log", text=f"Spend was not recorded ({type(exc).__name__}); mapping continues.")
+        release()
+
     try:
         folder = _folder(mid)
         d = rev["_dir"]
@@ -2366,8 +2466,10 @@ def run_send(mid: str, rev: dict, emit: Callable[..., None], client) -> None:
             emit("stage", stage="savant", text="Savant is going on from where it stopped" if len(items) > 1
                  else "Savant is mapping the matter")
             said: list[dict] = []
-            return items, said, *bm.call_savant(client, items, "high", label=f"MATTER {mid}", reply=said,
+            raw, status, usage = bm.call_savant(client, items, "high", label=f"MATTER {mid}", reply=said,
                                                 cache_key=key)
+            record_spend(raw, usage, size, resumed=len(items) > 1)
+            return items, said, raw, status, usage
 
         key = turn["key"] if go_on else secrets.token_hex(12)              # random: says nothing about the matter
         whole = [{"role": "user", "content": prompt}]
@@ -2456,6 +2558,7 @@ def run_send(mid: str, rev: dict, emit: Callable[..., None], client) -> None:
             pass
         emit("error", text=msg, canRetry=keep_review)
     finally:
+        release()
         ACTIVE.pop(mid, None)
 
 

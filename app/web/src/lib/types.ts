@@ -164,9 +164,94 @@ export interface Recommendation {
   memory_gb: number | null;
 }
 
+export interface LocalSettings {
+  /** "" means "use the server's default" (the model install.py chose, or the hardware recommendation). */
+  localModel: string;
+  /** Tokens, for local research and follow-ups. */
+  contextWindow: number;
+  /** 0 means no cap. */
+  monthlyBudgetUsd: number;
+  budgetEnforcement: "warn" | "block";
+}
+
+/** GET and PATCH /api/settings. `persisted` is false until something has been saved. */
+export interface ServerSettings extends LocalSettings {
+  persisted: boolean;
+}
+
+/** One Savant call, as the ledger keeps it, with the names to show. */
+export interface UsageEntry {
+  ts: string;
+  kind: "client" | "public";
+  operation: string;
+  target_id: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  reasoning_tokens: number;
+  outbound_chars: number;
+  estimated_cost_usd: number;
+  /** The reply reported no usage: tokens were estimated from the text's length. */
+  estimated_tokens_only: boolean;
+  targetName: string;
+  operationLabel: string;
+}
+
+export interface UsageMatterBreakdown {
+  kind: "client" | "public";
+  targetId: string;
+  name: string;
+  costUsd: number;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/** GET /api/usage: `mtd` and `byMatter` are for `month` (UTC), `entries` are the latest calls of any month. */
+export interface UsageSummary {
+  month: string;
+  mtd: {
+    totalUsd: number;
+    publicUsd: number;
+    publicCount: number;
+    clientUsd: number;
+    clientCount: number;
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens: number;
+    reasoningTokens: number;
+    calls: number;
+  };
+  allTime: { totalUsd: number; calls: number };
+  byMatter: UsageMatterBreakdown[];
+  entries: UsageEntry[];
+  rates: { inputPerMillion: number; outputPerMillion: number; cachedInputPerMillion: number };
+}
+
+/** Numbered lines of a case file's extracted text. `matches` is present when a search was asked for. */
+export interface FileTextWindow {
+  fileId: string;
+  name: string;
+  category: string;
+  ext: string;
+  chars: number;
+  total: number;
+  first: number;
+  last: number;
+  lines: string[];
+  extractWarnings: string[];
+  /** The original can be opened in the browser (PDFs and images). */
+  hasRaw: boolean;
+  matches?: { line: number; text: string }[];
+  matchesTotal?: number;
+}
+
 export interface EnvironmentInfo {
-  /** The model the server uses when the browser has not picked one. */
+  /** The model the server uses when none is picked in Settings. */
   default_model: string;
+  /** The context window local research and follow-ups use now. Missing: the server is older than this page. */
+  context_window?: number;
   recommendation: Recommendation;
   model_sizes_gb: Record<string, number>;
   ollama: "running" | "not_running";

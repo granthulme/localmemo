@@ -17,13 +17,16 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
+
+import usage_ledger  # noqa: E402
 
 SCENARIO = ROOT / "eval" / "scenario_questions.json"
 EXTRACT_DIR = ROOT / "documents" / ".extracted"
@@ -623,23 +626,22 @@ def call_savant(client, prompt: str | list, effort: str, label: str = "SAVANT", 
 
 def call_json(client, prompt: str, effort: str, label: str, stats: dict,
               lock: threading.Lock | None = None, parser=None,
-              raw_path: Path | None = None) -> dict | None:
+              raw_path: Path | None = None,
+              on_usage: Callable[[Any, int], None] | None = None) -> dict | None:
+    """A JSON reply, asked for twice at most. `on_usage(usage, characters sent)` is called after every call that
+    completed, whether or not its reply could be read: it was paid for."""
     parser = parser or extract_json_object
     concise = ("\n\nYour previous response was incomplete or not valid JSON. Return ONLY a shorter, "
                "valid JSON object. Keep quotes short and omit optional prose.")
     for attempt in range(2):
-        text, status, usage = call_savant(
-            client, prompt if attempt == 0 else prompt + concise, effort, label
-        )
-        input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
-        output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
-        if lock is None:
-            stats["input_tokens"] += input_tokens
-            stats["output_tokens"] += output_tokens
-        else:
-            with lock:
-                stats["input_tokens"] += input_tokens
-                stats["output_tokens"] += output_tokens
+        sent = prompt if attempt == 0 else prompt + concise
+        text, status, usage = call_savant(client, sent, effort, label)
+        if on_usage is not None:
+            on_usage(usage, len(sent))
+        counts = usage_ledger.extract_usage(usage)
+        with lock or nullcontext():
+            for key in ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens"):
+                stats[key] = stats.get(key, 0) + counts[key]
         if raw_path is not None:
             raw_path.with_name(f"{raw_path.stem}.raw{attempt + 1}.txt").write_text(text, encoding="utf-8")
         try:
@@ -708,7 +710,8 @@ def _slice_path(work_dir: Path, slice_no: int) -> Path:
 
 def run_slice_calls(client, title: str, text: str, slices: list[list[dict]], effort: str,
                     stats: dict, work_dir: Path, resume: bool, parallel: int,
-                    lock: threading.Lock | None = None) -> dict[int, dict]:
+                    lock: threading.Lock | None = None,
+                    on_usage: Callable[[Any, int], None] | None = None) -> dict[int, dict]:
     """Run missing slice calls, checkpoint each success, and return slice objects by number."""
     work_dir.mkdir(parents=True, exist_ok=True)
     results: dict[int, dict] = {}
@@ -732,7 +735,7 @@ def run_slice_calls(client, title: str, text: str, slices: list[list[dict]], eff
               f"{len(prompt):,} prompt chars ...", flush=True)
         try:
             obj = call_json(client, prompt, effort, f"SLICE {slice_no}", stats, lock,
-                            parser=parse_slice_response, raw_path=path)
+                            parser=parse_slice_response, raw_path=path, on_usage=on_usage)
         except Exception as exc:  # noqa: BLE001 - one failed slice must not stop the run
             print(f"  SLICE {slice_no}: failed ({type(exc).__name__}: {exc})", flush=True)
             return slice_no, None
@@ -885,6 +888,7 @@ def main(argv: list[str] | None = None) -> int:
         "slices_failed": 0, "input_tokens": 0, "output_tokens": 0, "seconds": 0,
     }
     stats_lock = threading.Lock()
+    on_usage = usage_ledger.recorder("public", "public_map", args.doc_id, MODEL)
 
     work_dir = MAPS_DIR / ".work" / args.doc_id
     if args.resume:
@@ -910,7 +914,7 @@ def main(argv: list[str] | None = None) -> int:
     if outline_obj is None:
         outline_prompt = build_outline_prompt(title, text)
         print(f"OUTLINE call ({len(outline_prompt):,} prompt chars) ...", flush=True)
-        outline_obj = call_json(client, outline_prompt, args.effort, "OUTLINE", stats) or {}
+        outline_obj = call_json(client, outline_prompt, args.effort, "OUTLINE", stats, on_usage=on_usage) or {}
         outline_path.write_text(json.dumps(outline_obj, ensure_ascii=False, indent=2), encoding="utf-8")
 
     parts = outline_obj.get("parts") if isinstance(outline_obj.get("parts"), list) else []
@@ -925,7 +929,7 @@ def main(argv: list[str] | None = None) -> int:
     slices = plan_slices(parts, max_slices, len(text))
     slice_results = run_slice_calls(
         client, title, text, slices, args.effort, stats, work_dir,
-        args.resume, args.parallel, stats_lock,
+        args.resume, args.parallel, stats_lock, on_usage,
     )
 
     entries: list[dict] = []

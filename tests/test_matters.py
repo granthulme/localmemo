@@ -19,8 +19,10 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, str(ROOT / "app"))
+sys.path.insert(0, str(ROOT / "tests"))
 import build_index as bi  # noqa: E402
 import matters  # noqa: E402
+from isolation import isolate  # noqa: E402
 
 CONTRACT = (ROOT / "samples" / "private" / "supply_agreement.txt").read_text(encoding="utf-8")
 
@@ -70,6 +72,7 @@ class FakeSavant:
 
 class Base(unittest.TestCase):
     def setUp(self):
+        isolate(self)
         self.tmp = Path(tempfile.mkdtemp())
         self._old = matters.MATTERS_DIR
         matters.MATTERS_DIR = self.tmp / "matters"

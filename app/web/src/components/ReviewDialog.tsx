@@ -17,6 +17,7 @@ import {
   Undo2Icon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -35,14 +36,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { formatNumber } from "@/lib/api";
+import { fetchSettings, fetchUsage, formatNumber } from "@/lib/api";
 import {
   ENTITY_KINDS,
+  budgetRefusal,
   countExact,
   fetchReview,
   fetchReviewFile,
   markDistinct,
   searchReview,
+  type BudgetRefusal,
   type EntityKind,
   type Matter,
   type ReviewEditOp,
@@ -63,6 +66,7 @@ import {
   type SuggestionSide,
 } from "@/lib/mergeSuggestions";
 import { cellOffset, selectedText, toUtf16 } from "@/lib/reviewSelection";
+import { budgetStatus, formatUsd } from "@/lib/spend";
 import { cn } from "@/lib/utils";
 
 const ROW_H = 20;
@@ -73,7 +77,7 @@ interface ReviewDialogProps {
   matter: Matter;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onApprove: (reviewId: string) => Promise<void>;
+  onApprove: (reviewId: string, opts?: { confirmBudget?: boolean }) => Promise<void>;
   /** Add a term to the matter's redaction list and prepare again (used only when edits cannot be re-applied). */
   onAddTerm: (term: string, kind: EntityKind) => Promise<void>;
   /** Re-apply edits to this review on this machine; the result is a new review to approve. */
@@ -1092,12 +1096,41 @@ export function ReviewDialog({ matter, open, onOpenChange, onApprove, onAddTerm,
   const hitsHere = thisFile ? (focus === "r" ? thisFile.redacted : thisFile.original) : 0;
   const nextFileWithHits = search.data?.files.find((f) => f.redacted > 0 && !f.skipped && f.id !== selected);
 
+  // The monthly cap, before sending. The server has the last word: another send may have run meanwhile.
+  const settings = useQuery({ queryKey: ["settings"], queryFn: fetchSettings, enabled: open });
+  const usage = useQuery({ queryKey: ["usage"], queryFn: () => fetchUsage(), enabled: open, staleTime: 0 });
+  const [refused, setRefused] = React.useState<BudgetRefusal | null>(null);
+  const [overCapOk, setOverCapOk] = React.useState(false);
+  React.useEffect(() => {
+    setRefused(null);
+    setOverCapOk(false);
+  }, [open, reviewId]);
+  const reviewStats = summary.data ?? matter.review;
+  const estimatedCost = reviewStats?.estimatedCostUsd;
+  const cap = settings.data;
+  const expected =
+    cap && usage.data && estimatedCost !== undefined
+      ? budgetStatus(usage.data.mtd.totalUsd, estimatedCost, cap.monthlyBudgetUsd, cap.budgetEnforcement)
+      : null;
+  const overCap: BudgetRefusal | null =
+    refused ??
+    (cap && expected?.exceeded
+      ? { budgetUsd: cap.monthlyBudgetUsd, enforcement: cap.budgetEnforcement, projectedUsd: expected.projectedUsd }
+      : null);
+
   const approve = async () => {
     if (!reviewId || approving) return;
     setApproving(true);
     try {
-      await onApprove(reviewId);
+      await onApprove(reviewId, overCap && overCapOk ? { confirmBudget: true } : undefined);
       onOpenChange(false);
+    } catch (err) {
+      // The page has already said what went wrong. Over the cap: say so here too, and let the user confirm.
+      const refusal = budgetRefusal(err);
+      if (refusal) {
+        setRefused(refusal);
+        setOverCapOk(false);
+      }
     } finally {
       setApproving(false);
     }
@@ -1549,8 +1582,49 @@ export function ReviewDialog({ matter, open, onOpenChange, onApprove, onAddTerm,
               ))}
             </div>
           )}
+          {overCap && !blocked && (
+            <div
+              role="alert"
+              className="flex flex-col gap-1.5 rounded-lg border border-egress-border bg-egress-subtle/50 px-3 py-2 text-xs text-egress"
+            >
+              <span className="flex items-start gap-1.5">
+                <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  {overCap.enforcement === "block" ? (
+                    <>
+                      <strong>Your monthly cap of {formatUsd(overCap.budgetUsd)} stops this send.</strong> It would
+                      bring this month to about {formatUsd(overCap.projectedUsd)}, before output tokens. To send it,
+                      change the cap in Settings.
+                    </>
+                  ) : (
+                    <>
+                      <strong>This goes over your monthly cap of {formatUsd(overCap.budgetUsd)}.</strong> It would bring
+                      this month to about {formatUsd(overCap.projectedUsd)}; output tokens are extra.
+                    </>
+                  )}
+                </span>
+              </span>
+              {overCap.enforcement === "warn" && (
+                <label className="flex w-fit cursor-pointer items-center gap-2 pl-5 text-foreground">
+                  <Checkbox
+                    checked={overCapOk}
+                    onCheckedChange={(checked) => setOverCapOk(checked === true)}
+                    disabled={approving}
+                  />
+                  Proceed above my monthly cap of {formatUsd(overCap.budgetUsd)}
+                </label>
+              )}
+            </div>
+          )}
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-muted-foreground">
+              {reviewStats && estimatedCost !== undefined && (
+                <span className="mr-1 font-mono">
+                  {formatNumber(reviewStats.outboundChars)} characters · ~
+                  {formatNumber(reviewStats.estimatedSendTokens)} tokens · ~{formatUsd(estimatedCost)} est. (input
+                  only; output is extra).{" "}
+                </span>
+              )}
               {blocked ? (
                 <strong className="text-egress">Fix the places listed above before you approve. </strong>
               ) : (
@@ -1564,7 +1638,7 @@ export function ReviewDialog({ matter, open, onOpenChange, onApprove, onAddTerm,
               <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={approving}>
                 Close
               </Button>
-              <Button type="button" onClick={approve} disabled={approving || editing || marking || !reviewId || !summary.data || updating || blocked || Boolean(stale)}>
+              <Button type="button" onClick={approve} disabled={approving || editing || marking || !reviewId || !summary.data || updating || blocked || Boolean(stale) || (overCap !== null && (overCap.enforcement === "block" || !overCapOk))}>
                 {approving ? <Loader2Icon className="animate-spin" data-icon="inline-start" /> : <SendIcon data-icon="inline-start" />}
                 Approve and send
               </Button>

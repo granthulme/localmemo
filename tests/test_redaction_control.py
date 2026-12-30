@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "tests"))
 import matters  # noqa: E402
 import redact  # noqa: E402
+from isolation import isolate  # noqa: E402
 from test_matters import ANSWER, Base, FakeNames, FakeSavant  # noqa: E402
 
 AGREEMENT = ("The supplier, Alpha Corp, signs with the buyer, Beta Ltd, through the agent, Jo Smith, who works "
@@ -841,6 +842,7 @@ class LabelCacheTest(Control):
 class RestartFlagTest(unittest.TestCase):
     def test_flag(self):
         import server
+        isolate(self)
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "x.py"
             f.write_text("1")

@@ -33,6 +33,7 @@ import run_branches as rb  # noqa: E402
 import run_local as rl  # noqa: E402
 import server  # noqa: E402
 import test_matter_ask as tma  # noqa: E402
+from isolation import isolate  # noqa: E402
 from test_chat import HAVE_FAR, fake_chat_fn, far  # noqa: E402
 
 THIN = "Can they do that?"         # names no subject: answered without reading the document, so an ask is quick
@@ -306,6 +307,7 @@ class Script:
 
 class ServerCase(unittest.TestCase):
     def setUp(self):
+        isolate(self)
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.runs = self.tmp / "runs"

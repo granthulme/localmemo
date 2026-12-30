@@ -7,10 +7,13 @@ import type {
   DocumentWindow,
   EnvironmentInfo,
   ItemDetail,
+  LocalSettings,
   ReaderId,
   RunGroup,
   SearchHit,
+  ServerSettings,
   SourceText,
+  UsageSummary,
 } from "./types";
 
 export const DOC_SHORT_NAMES: Record<string, string> = {
@@ -168,6 +171,20 @@ async function postJson<T>(url: string, body: unknown, method = "POST"): Promise
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body ?? {}),
   });
+}
+
+/** The settings kept on the server. Workspace only: there is no demo route. */
+export function fetchSettings(): Promise<ServerSettings> {
+  return fetchJson<ServerSettings>("/api/settings");
+}
+
+export function patchSettings(patch: Partial<LocalSettings>): Promise<ServerSettings> {
+  return postJson<ServerSettings>("/api/settings", patch, "PATCH");
+}
+
+/** What Savant calls cost. `month` is "YYYY-MM"; without it, the present month (UTC). */
+export function fetchUsage(month?: string): Promise<UsageSummary> {
+  return fetchJson<UsageSummary>(`/api/usage${month ? `?month=${encodeURIComponent(month)}` : ""}`);
 }
 
 /** Ask the local model a follow-up in one of your chats. */

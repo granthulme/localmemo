@@ -27,6 +27,7 @@ import matters  # noqa: E402
 import memo_pipeline as mp  # noqa: E402
 import run_branches as rb  # noqa: E402
 import server  # noqa: E402
+from isolation import isolate  # noqa: E402
 from test_chat import fake_model  # noqa: E402
 from test_matters import ANSWER, CONTRACT, CONTRACT_ENTITIES, NAMES, FakeNames, FakeSavant  # noqa: E402
 
@@ -68,6 +69,7 @@ class Store(unittest.TestCase):
     """A temporary matters folder per test."""
 
     def setUp(self):
+        isolate(self)
         self.tmp = Path(tempfile.mkdtemp())
         self._old = matters.MATTERS_DIR
         matters.MATTERS_DIR = self.tmp / "matters"

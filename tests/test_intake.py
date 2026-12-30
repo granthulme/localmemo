@@ -19,6 +19,7 @@ import intake  # noqa: E402
 import matters  # noqa: E402
 import memo_pipeline as mp  # noqa: E402
 import research  # noqa: E402
+from isolation import isolate  # noqa: E402
 from test_matter_chain import LEASE, NUMBERED, make, model  # noqa: E402
 
 FACTS = f"=== Document 3 ({intake.CATEGORY}) ===\n"
@@ -26,6 +27,7 @@ FACTS = f"=== Document 3 ({intake.CATEGORY}) ===\n"
 
 class Answers(unittest.TestCase):
     def setUp(self):
+        isolate(self)
         self.tmp = Path(tempfile.mkdtemp())
         self._old, matters.MATTERS_DIR = matters.MATTERS_DIR, self.tmp / "matters"
         self.mid = matters.create(matters.from_wire({"name": "Lease dispute"}, partial=False))["id"]

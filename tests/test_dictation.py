@@ -23,9 +23,11 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "harness"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import dictation  # noqa: E402
 import dictation_models  # noqa: E402
+from isolation import isolate_class  # noqa: E402
 
 try:
     import numpy  # noqa: F401
@@ -352,6 +354,7 @@ class Http(EnvCase):
     @classmethod
     def setUpClass(cls):
         import server
+        isolate_class(cls)
         cls.server_mod = server
         cls.model = FakeModel([Seg(SENTINEL_TEXT)])
         cls.svc, _ = ready_service(cls.model)

@@ -4,6 +4,7 @@ import {
   ArrowRightIcon,
   BookOpenIcon,
   DownloadIcon,
+  EyeIcon,
   FileTextIcon,
   FolderIcon,
   GlobeIcon,
@@ -40,6 +41,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { FilePreviewDialog } from "@/components/FilePreviewDialog";
 import { MapQuestions } from "@/components/MapQuestions";
 import { DeleteMatterDialog } from "@/components/MatterActionDialogs";
 import { IntakeForm } from "@/components/IntakeForm";
@@ -49,7 +51,9 @@ import { ReviewDialog } from "@/components/ReviewDialog";
 import { formatNumber } from "@/lib/api";
 import {
   ACCEPTED_FILES,
+  EDITABLE_CATEGORIES,
   ENTITY_KINDS,
+  budgetRefusal,
   exportAnswersUrl,
   formatBytes,
   formatWhen,
@@ -57,6 +61,8 @@ import {
   useUploadNotices,
   type CaseFileItem,
   type EntityKind,
+  type FileCategory,
+  type FilePatch,
   type ReviewEditOp,
   type ReviewEditResult,
   type MapProgress,
@@ -87,11 +93,13 @@ interface MatterDetailViewProps {
     matterId: string,
     patch: { entities?: RedactionEntity[]; neverRedact?: string[]; exactRedactions?: string[] }
   ) => Promise<Matter>;
-  onSetFileRedaction: (matterId: string, fileId: string, skipRedaction: boolean) => Promise<void>;
+  onUpdateFile: (matterId: string, fileId: string, patch: FilePatch) => Promise<void>;
+  /** Resolves to whether the file's text changed. */
+  onReadFileAgain: (matterId: string, fileId: string) => Promise<boolean>;
   onEditReview: (matterId: string, reviewId: string, ops: ReviewEditOp[]) => Promise<ReviewEditResult>;
   onDeleteMatter: (matterId: string) => Promise<void>;
   onRemap: (matterId: string) => Promise<void>;
-  onApprove: (matterId: string, reviewId: string) => Promise<void>;
+  onApprove: (matterId: string, reviewId: string, opts?: { confirmBudget?: boolean }) => Promise<void>;
   onDiscardReview: (matterId: string) => Promise<void>;
   onStartResearchInMatter: (matter: Matter) => void;
   onSelectItem: (item: RunItemSummary) => void;
@@ -112,7 +120,8 @@ export function MatterDetailView({
   onAddFiles,
   onRemoveFile,
   onUpdateMatter,
-  onSetFileRedaction,
+  onUpdateFile,
+  onReadFileAgain,
   onEditReview,
   onDeleteMatter,
   onRemap,
@@ -128,10 +137,15 @@ export function MatterDetailView({
   const [reviewOpen, setReviewOpen] = React.useState(false);
   const [approving, setApproving] = React.useState(false);
   const [confirmSkip, setConfirmSkip] = React.useState<CaseFileItem | null>(null);
+  /** A change to a mapped matter's file, waiting for a yes: a new category, or reading it again (no category). */
+  const [confirmChange, setConfirmChange] = React.useState<{ file: CaseFileItem; category?: FileCategory } | null>(null);
+  const [previewId, setPreviewId] = React.useState<string | null>(null);
+  const [rereading, setRereading] = React.useState(false);
   const { notices, dismiss: dismissNotices } = useUploadNotices(matter.id);
   const mapping =
     matter.mapStatus === "mapping" || matter.mapStatus === "sending" || Boolean(progress?.running);
-  const busy = mapping || uploading || approving;
+  const busy = mapping || uploading || approving || rereading;
+  const previewFile = matter.files.find((f) => f.id === previewId && f.textStatus === "ready");
   const [ocrFile, setOcrFile] = React.useState<CaseFileItem | null>(null);
   const [tab, setTab] = React.useState<MatterTab>(() => defaultMatterTab(matter, mapping));
   const [redactionDirty, setRedactionDirty] = React.useState(false);
@@ -171,7 +185,7 @@ export function MatterDetailView({
 
   const handleSetRedaction = async (file: CaseFileItem, skip: boolean) => {
     try {
-      await onSetFileRedaction(matter.id, file.id, skip);
+      await onUpdateFile(matter.id, file.id, { skipRedaction: skip });
       toast.success(
         skip
           ? `${file.name} will be sent as is. Prepare the matter again to apply it.`
@@ -181,6 +195,31 @@ export function MatterDetailView({
       toast.error(errorText(err, "Could not change the setting."));
     }
   };
+
+  const handleSetCategory = async (file: CaseFileItem, category: FileCategory) => {
+    try {
+      await onUpdateFile(matter.id, file.id, { category });
+      toast.success(`${file.name} is now in ${category}. Prepare the matter again to apply it.`);
+    } catch (err) {
+      toast.error(errorText(err, "Could not change the category."));
+    }
+  };
+
+  const handleReadAgain = async (file: CaseFileItem) => {
+    setRereading(true);
+    try {
+      if (await onReadFileAgain(matter.id, file.id))
+        toast.success(`${file.name}: new text was found. Prepare the matter again to include it.`);
+      else toast.info(`${file.name}: the text is the same. Nothing else changed.`);
+    } catch (err) {
+      toast.error(errorText(err, "Could not read the file again."));
+    } finally {
+      setRereading(false);
+    }
+  };
+
+  const applyChange = (file: CaseFileItem, category?: FileCategory) =>
+    void (category ? handleSetCategory(file, category) : handleReadAgain(file));
 
   const handleRemap = async () => {
     try {
@@ -205,13 +244,14 @@ export function MatterDetailView({
     }
   };
 
-  const handleApprove = async (reviewId: string) => {
+  const handleApprove = async (reviewId: string, opts?: { confirmBudget?: boolean }) => {
     if (approving) return;
     setApproving(true);
     try {
-      await onApprove(matter.id, reviewId);
+      await onApprove(matter.id, reviewId, opts);
     } catch (err) {
       toast.error(errorText(err, "Could not send the redaction."));
+      if (budgetRefusal(err)) setReviewOpen(true); // it explains the cap, and is where going over it is confirmed
       throw err;
     } finally {
       setApproving(false);
@@ -495,13 +535,24 @@ export function MatterDetailView({
               {matter.files.map((f) => (
                 <li
                   key={f.id}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/60 px-3 py-2 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg border border-border/70 bg-background/60 px-3 py-2 text-xs"
                 >
-                  <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex min-w-0 flex-1 basis-60 items-center gap-2.5">
                     <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
                     <div className="min-w-0">
                       <p className="flex items-center gap-1.5 truncate font-medium text-foreground">
-                        <span className="truncate">{f.name}</span>
+                        {isPrivate && f.textStatus === "ready" ? (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewId(f.id)}
+                            title="Show the text read from this file"
+                            className="cursor-pointer truncate hover:underline"
+                          >
+                            {f.name}
+                          </button>
+                        ) : (
+                          <span className="truncate">{f.name}</span>
+                        )}
                         {isPrivate && f.skipRedaction && (
                           <Badge variant="outline" className="shrink-0 border-egress-border text-egress">
                             <ShieldOffIcon className="size-3" />
@@ -510,8 +561,31 @@ export function MatterDetailView({
                         )}
                       </p>
                       <p className="text-[11px] text-muted-foreground">
-                        {f.category} · {formatBytes(f.sizeBytes)} · {formatWhen(f.addedAt)}
+                        {(!isPrivate || f.intake) && `${f.category} · `}
+                        {formatBytes(f.sizeBytes)} · {formatWhen(f.addedAt)}
                       </p>
+                      {f.extractWarnings?.map((w) => (
+                        <p key={w} className="flex items-start gap-1 text-[11px] text-egress">
+                          <AlertTriangleIcon className="mt-0.5 size-3 shrink-0" />
+                          {w}
+                        </p>
+                      ))}
+                      {f.legacyDocx && (
+                        <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          Read by an older version; tables, footnotes and comments may be missing.
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={busy}
+                            onClick={() =>
+                              matter.mapStatus === "mapped" ? setConfirmChange({ file: f }) : applyChange(f)
+                            }
+                          >
+                            Read again
+                          </Button>
+                        </p>
+                      )}
                       {isPrivate && !f.skipRedaction && f.category === "Statute / Regulation" && (
                         <p className="text-[11px] text-muted-foreground">
                           Public law? You can send it as is, with no redaction, so preparing is much faster.
@@ -535,6 +609,24 @@ export function MatterDetailView({
                   {isPrivate && !f.intake && (
                     <div className="flex shrink-0 items-center gap-1.5">
                       <select
+                        value={f.category}
+                        onChange={(e) => {
+                          const category = e.target.value as FileCategory;
+                          if (matter.mapStatus === "mapped" || (matter.hasMap && matter.askable))
+                            setConfirmChange({ file: f, category });
+                          else applyChange(f, category);
+                        }}
+                        aria-label={`Category of ${f.name}`}
+                        disabled={busy}
+                        className="h-7 max-w-44 rounded-md border border-input bg-transparent px-2 text-xs text-foreground"
+                      >
+                        {EDITABLE_CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                      <select
                         value={f.skipRedaction ? "as_is" : "redact"}
                         onChange={(e) =>
                           e.target.value === "as_is"
@@ -548,6 +640,19 @@ export function MatterDetailView({
                         <option value="redact">Redact</option>
                         <option value="as_is">Send as is</option>
                       </select>
+                      {f.textStatus === "ready" && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={() => setPreviewId(f.id)}
+                          aria-label={`Preview ${f.name}`}
+                          title="Preview"
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          <EyeIcon />
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         variant="ghost"
@@ -736,7 +841,49 @@ export function MatterDetailView({
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        <Dialog open={confirmChange !== null} onOpenChange={(open) => !open && setConfirmChange(null)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>
+                {confirmChange?.category
+                  ? `Change the category of ${confirmChange.file.name}?`
+                  : `Read ${confirmChange?.file.name} again?`}
+              </DialogTitle>
+              <DialogDescription>
+                {confirmChange?.category
+                  ? "Questions will be unavailable until you prepare and map again, which is a paid Savant call. Changing the category back and preparing again restores your existing map without a new call."
+                  : "If new text is found, questions will be unavailable until you prepare and map again, which is a paid Savant call. If the text is the same, your map stays as it is."}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" variant="ghost" onClick={() => setConfirmChange(null)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={() => {
+                  const change = confirmChange;
+                  setConfirmChange(null);
+                  if (change) applyChange(change.file, change.category);
+                }}
+              >
+                {confirmChange?.category ? "Change category" : "Read again"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
+
+      {previewFile && (
+        <FilePreviewDialog
+          key={previewFile.id}
+          matterId={matter.id}
+          file={previewFile}
+          version={matter.updatedAt}
+          onClose={() => setPreviewId(null)}
+        />
+      )}
 
       <OcrLinesDialog matterId={matter.id} file={ocrFile} onClose={() => setOcrFile(null)} />
 
